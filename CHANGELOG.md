@@ -6,6 +6,8 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-11-22: Finals bracket, team page "This event", AP and SP, Rankings like VEX Events
+
 ### Added
 - **Bracket.** When the finals bracket is out, a **Finals bracket is out** notice appears at the top of the Matches tab (beside the Team names button); tap it for the whole elimination bracket, with a **‹ Matches** link back. One column per round (quarterfinals, semifinals, final), each matchup with both alliances, the scores, who won, and "Done / In progress / Up next", and **arrows** from each matchup to the one its winner plays next (the winners' arrows are brighter). Rounds that haven't been played show as empty slots that fill in as winners are decided; a matchup with our team in it is tinted. The final shows its best-of-three score. The match data now also carries each matchup's slot number so the bracket can be rebuilt.
 - **A "This event" section on every team's page.** Their rank (tap it to jump to them in the Rankings list), record, win points with AP and SP, and their skills at this event (driver and auton scores, runs, and combined rank). An **Advanced stats** fold-out has OPR, DPR, CCWM, average and high score, and SP.

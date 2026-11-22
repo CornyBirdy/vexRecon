@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const norm = s => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
 const slug = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const APP = { name: 'Recon', version: '1.4.0' };
+const APP = { name: 'Recon', version: '1.5.0' };
 // Signed in as one team: its number is "us" everywhere. Scout names are the team's own list (Team settings).
 let US = '', NAMES = [];
 const COLS = ['events', 'teams', 'matches', 'notes', 'config', 'rankings', 'stats'];
@@ -573,6 +573,13 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
   <div class="foot"><span class="grow"></span><button class="d" data-act="logout">Log out</button></div></details>`;
 // What's new, in plain words (the full history is CHANGELOG.md). Newest first; add a line here when something users will notice changes.
 const CHANGES = [
+  ['1.5.0', [
+    'When the finals bracket is out, a notice on the Matches tab opens the whole bracket, with arrows from each matchup to the one its winner plays next.',
+    'Every team’s page has a This event section: rank, record, win points with AP and SP, skills, and an Advanced stats fold-out (OPR, DPR, CCWM).',
+    'Rankings are laid out like the VEX Events app, one card per team, sortable by Rank, OPR, DPR or CCWM, with AP and SP explained.',
+    'Team pages are organised into folding sections, and team names in match lists are plain pills.',
+    'The winning alliance’s box is a solid, stronger colour, and match cards line up.',
+    'Switching tabs is faster, especially to and from Matches.']],
   ['1.4.0', [
     'The Skills tab shows how many driver and autonomous runs each team has done at this event.',
     'Tap a match on a team’s page to jump to it in Matches → By team.',
