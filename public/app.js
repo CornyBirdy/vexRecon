@@ -1399,12 +1399,12 @@ function teamMatches(num) {
     `<details class="sub" id="d-tallm" ${det('d-tallm', false)}><summary>All ${ms.length} matches</summary><div class="chips">${ms.map(m => `<button class="chip" data-act="mteam" data-t="${esc(num)}" data-id="${esc(m.id)}" aria-label="Show ${esc(m.label)} in ${esc(num)}’s matches">${esc(m.label)}</button>`).join('')}</div></details>`;
   return { body, sub: next ? 'Next ' + next.label + (played.length ? ' · ' + won + '–' + lost : '') : played.length ? won + '–' + lost : '' };
 }
-// The line under a team's name: the school (organisation) and where it is. The place comes with the event's team list
+// The lines under a team's name: the school (organisation), then where it is. The place comes with the event's team list
 // (events imported before it was added get it from the season stats until the next Update).
 function teamSub(t) {
   const st = stDoc(), s = st && st.teams && st.teams[t.number];
   const place = [t.city, t.region, t.country].filter(Boolean).join(', ') || (s && s.loc) || '';
-  return [esc(t.school || ''), place ? `<span class="place">${esc(place)}</span>` : ''].filter(Boolean).join(' <span aria-hidden="true">·</span> ');
+  return [esc(t.school || ''), place ? `<span class="place">${esc(place)}</span>` : ''].filter(Boolean).join('');
 }
 function vTeam(num) {
   const head = (title, sub, act) => `<div class="sheethead"><div class="grow"><h2>${title}</h2>${sub ? `<div class="mut">${sub}</div>` : ''}</div>${act || ''}<button data-act="close">Close</button></div>`;

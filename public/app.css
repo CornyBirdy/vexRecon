@@ -134,7 +134,7 @@ table.rk{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric
 .foot{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-2);justify-content:flex-end;margin-top:var(--s-3)}
 .foot .grow{flex:1}
 input.narrow{flex:0 1 110px}
-.sheethead .place{display:inline-block}.sheethead{display:flex;align-items:flex-start;gap:var(--s-3);margin-bottom:var(--s-1)}.sheethead h2{margin:0}
+.sheethead .place{display:block}.sheethead{display:flex;align-items:flex-start;gap:var(--s-3);margin-bottom:var(--s-1)}.sheethead h2{margin:0}
 .codeval{flex:1 1 120px;font:600 15px var(--mono);letter-spacing:.06em;background:var(--surface-sunken);border:1px solid var(--hairline);border-radius:var(--r-sm);padding:var(--s-2) var(--s-3);min-height:var(--control-h);display:flex;align-items:center;word-break:break-all}
 input[type=search]{-webkit-appearance:none;appearance:none}
 
