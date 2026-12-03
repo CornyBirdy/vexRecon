@@ -1,6 +1,6 @@
 // Recon API: a Cloudflare Pages Function that answers everything under /api/*.
 // Data lives in one D1 table, docs(collection, id, json) (see schema.sql). Bindings: DB (D1), ROBOTEVENTS_KEY,
-// TEAM_CODE, ADMIN_CODE, LEGACY_TEAM, LEGACY_TEAM_NAME.
+// TEAM_CODE, ADMIN_CODE, LEGACY_TEAM, LEGACY_TEAM_NAME, YOUTUBE_KEY (optional: match jumping in YouTube streams).
 
 const COLS = ["events", "teams", "matches", "notes", "config", "rankings", "stats"];
 const IDOK = /^[A-Za-z0-9_.\-]{1,200}$/;
@@ -108,7 +108,15 @@ function client(env) {
     if (!r.ok) throw new Error(url + " said " + r.status);
     return r.text();
   }
-  return { re, all, page, left: () => FETCH_MAX - used, hasKey: !!env.ROBOTEVENTS_KEY };
+  async function yt(p) { // the YouTube Data API (free key in YOUTUBE_KEY), counted like the rest
+    if (!env.YOUTUBE_KEY) throw new Error("YOUTUBE_KEY is not set in Cloudflare");
+    if (used >= FETCH_MAX) throw new Error("Out of requests for this call");
+    used++;
+    const r = await fetch(YT + p + (p.includes("?") ? "&" : "?") + "key=" + encodeURIComponent(env.YOUTUBE_KEY), { headers: { Accept: "application/json" } });
+    if (!r.ok) throw new Error("YouTube said " + r.status);
+    return r.json();
+  }
+  return { re, all, page, yt, left: () => FETCH_MAX - used, hasKey: !!env.ROBOTEVENTS_KEY, hasYt: !!env.YOUTUBE_KEY };
 }
 
 // ---------- Livestreams ----------
@@ -143,6 +151,86 @@ async function webcastFor(db, x, sku) {
     await cache.set("webcasts", doc);
   }
   return doc.map[sku] !== undefined ? doc.map[sku] : doc.ok ? "" : null;
+}
+
+// ---------- Match jumping ----------
+// Recon jumps to a match in a YouTube stream the same way VEX Match Jumper does: YouTube records when a live stream actually
+// started (liveStreamingDetails.actualStartTime), VEX Events records when each match started, and the stream runs in real time,
+// so a match sits (match start - stream start) seconds into the recording. No calibration per stream. The webcast link is often a
+// channel rather than one video (and multi-day events stream one video per day), so for a channel Recon reads its uploads and keeps
+// every live stream that started around the event. Needs a free YouTube Data API key (YOUTUBE_KEY); each look-up costs about 3 of
+// its 10,000 free daily units, and the result is shared by every team in "_cache" for VOD_TTL. Vimeo isn't covered: it doesn't say
+// when a live stream started without an owner's API access, so Vimeo events keep the VEX Match Jumper link.
+const YT = "https://www.googleapis.com/youtube/v3";
+const VOD_TTL = 10 * 60000, VOD_RETRY = 5 * 60000, VOD_EVERY = 10 * 60000;
+// What a YouTube link points at: one video, a channel (by id, @handle or old username), a playlist, or a custom /c/ page
+function ytLink(u) {
+  let x; try { x = new URL(u); } catch (err) { return null; }
+  const h = x.hostname.replace(/^(www|m)\./, ""), p = x.pathname;
+  if (h === "youtu.be") { const v = p.slice(1, 12); return /^[\w-]{11}$/.test(v) ? { video: v } : null; }
+  if (!/(^|\.)youtube\.com$/.test(h)) return null;
+  const v = x.searchParams.get("v") || (p.match(/^\/(?:live|embed|shorts)\/([\w-]{11})/) || [])[1];
+  if (v && /^[\w-]{11}$/.test(v)) return { video: v };
+  const list = x.searchParams.get("list"); if (list && /^[\w-]{10,64}$/.test(list)) return { list };
+  let m;
+  if ((m = p.match(/^\/channel\/(UC[\w-]{22})/))) return { channel: m[1] };
+  if ((m = p.match(/^\/(@[\w.\-%]{2,100})/))) return { handle: decodeURIComponent(m[1]) };
+  if ((m = p.match(/^\/user\/([\w.\-]{1,100})/))) return { user: m[1] };
+  if ((m = p.match(/^\/(c\/)?([\w.\-]{1,100})\/?/)) && !/^(watch|feed|results|playlist|live|embed|shorts)$/.test(m[2])) return { page: "https://www.youtube.com/" + (m[1] || "") + m[2] };
+  return null;
+}
+// The live streams behind a YouTube link that started between the day before the event and two days after it, oldest first:
+// [{ v: video id, s: actual start (ms), e: actual end (ms, null while live), t: title }]. Throws if YouTube can't be read.
+async function ytVods(x, link, start, end) {
+  const l = ytLink(link); if (!l) return [];
+  const lo = Date.parse(start) - 864e5, hi = Date.parse(end || start) + 3 * 864e5;
+  const ids = new Set(); let list = l.list || null;
+  if (l.video) {
+    ids.add(l.video);
+    const it = ((await x.yt("/videos?part=snippet&id=" + l.video)).items || [])[0]; // its channel, for the other days' streams
+    if (it && it.snippet && it.snippet.channelId) list = "UU" + it.snippet.channelId.slice(2);
+  } else if (l.channel || l.handle || l.user) {
+    const q = l.channel ? "id=" + l.channel : l.handle ? "forHandle=" + encodeURIComponent(l.handle) : "forUsername=" + encodeURIComponent(l.user);
+    const it = ((await x.yt("/channels?part=contentDetails&" + q)).items || [])[0];
+    list = it && it.contentDetails && it.contentDetails.relatedPlaylists && it.contentDetails.relatedPlaylists.uploads;
+  } else if (l.page) { // an old custom URL (/c/name): usually the same as the channel's @handle, else read the channel page for its id
+    const it = ((await x.yt("/channels?part=contentDetails&forHandle=" + encodeURIComponent("@" + l.page.split("/").pop()))).items || [])[0];
+    list = it && it.contentDetails && it.contentDetails.relatedPlaylists && it.contentDetails.relatedPlaylists.uploads;
+    if (!list) {
+      const html = await x.page(l.page), id = (html.match(/"externalId":"(UC[\w-]{22})"/) || html.match(/\/channel\/(UC[\w-]{22})/) || [])[1];
+      if (id) list = "UU" + id.slice(2);
+    }
+  }
+  if (list) { // a channel's uploads come newest first: stop paging once they're older than the event
+    let tok = "";
+    for (let i = 0; i < 3; i++) {
+      const j = await x.yt(`/playlistItems?part=contentDetails&maxResults=50&playlistId=${encodeURIComponent(list)}${tok ? "&pageToken=" + encodeURIComponent(tok) : ""}`);
+      const items = j.items || [];
+      for (const it of items) if (it.contentDetails && it.contentDetails.videoId) ids.add(it.contentDetails.videoId);
+      const last = items.length && Date.parse((items[items.length - 1].contentDetails || {}).videoPublishedAt || "");
+      tok = j.nextPageToken; if (!tok || (last && last < lo - 7 * 864e5)) break;
+    }
+  }
+  const all = [...ids].slice(0, 150), out = [];
+  for (let i = 0; i < all.length; i += 50) {
+    for (const it of (await x.yt("/videos?part=snippet,liveStreamingDetails&id=" + all.slice(i, i + 50).join(","))).items || []) {
+      const d = it.liveStreamingDetails || {}, s = Date.parse(d.actualStartTime || "");
+      if (s && s >= lo && s <= hi) out.push({ v: it.id, s, e: Date.parse(d.actualEndTime || "") || null, t: String((it.snippet && it.snippet.title) || "").slice(0, 140) });
+    }
+  }
+  return out.sort((a, b) => a.s - b.s);
+}
+const hashStr = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33) ^ s.charCodeAt(i); return (h >>> 0).toString(36); };
+// ytVods through the shared cache: the list, or null when YouTube couldn't be read (the last good list is kept and retried soon)
+async function vodsFor(db, x, sku, link, start, end) {
+  const cache = new Store(db, "", "_cache"), key = "vods_" + sku + "_" + hashStr(link);
+  let doc = await cache.get(key);
+  if (!doc || Date.now() - doc.t > (doc.ok ? VOD_TTL : VOD_RETRY)) {
+    try { doc = { t: Date.now(), ok: true, list: await ytVods(x, link, start, end) }; }
+    catch (err) { doc = { t: Date.now(), ok: false, list: (doc && doc.list) || null, err: String(err.message || err).slice(0, 200) }; }
+    await cache.set(key, doc);
+  }
+  return doc.list;
 }
 
 // A match counts as played when VEX Events marks it scored, or, because some events never set that flag, when it has started and
@@ -671,7 +759,7 @@ export async function onRequest({ request: req, env }) {
         }
         if (rkChanged) await store.set("rankings/" + eid, { eventId: eid, list, sk, t: Date.now() });
         // The event's livestream link, checked every WEBCAST_EVERY until a day after the event ends (partners often add it late)
-        let wcChanged = false;
+        let wcChanged = false, wcNow = old.webcast || "";
         const ended = old.end && Date.now() - Date.parse(old.end) > 2 * 864e5;
         if (!ended && x.left() > 1) {
           const wk = "_wc_" + eid, wl = await store.get(wk);
@@ -680,12 +768,28 @@ export async function onRequest({ request: req, env }) {
             const wc = await webcastFor(db, x, old.sku || sku);
             if (wc && wc !== old.webcast) { // only ever set or replace it: once the event is over VEX Events stops listing it
               await db.prepare("UPDATE docs SET json = json_set(json, '$.webcast', ?1) WHERE collection = ?2 AND id = ?3").bind(wc, rec.store + "/events", eid).run();
-              wcChanged = true;
+              wcChanged = true; wcNow = wc;
             }
           }
         }
-        if (changed || rkChanged || wcChanged) await bump();
-        return json({ ok: true, changed: changed || rkChanged || wcChanged, eventId: eid });
+        // The stream's YouTube videos and when each started, for jumping to matches (see ytVods). Checked every VOD_EVERY while the
+        // event is on (new days, end times), straight away when the link changes, and once more after it's over.
+        let vdChanged = false;
+        const link = old.stream || wcNow;
+        if (x.hasYt && x.left() > 7 && ytLink(link) && (!ended || old.vodsrc !== link || !old.vodsdone)) {
+          const vk = "_vd_" + eid, vl = await store.get(vk);
+          if (!vl || Date.now() - vl.t > (old.vodsrc !== link ? 30000 : VOD_EVERY)) {
+            await store.set(vk, { t: Date.now() });
+            const list = await vodsFor(db, x, old.sku || sku, link, old.start, old.end);
+            if (list && (old.vodsrc !== link || JSON.stringify(list) !== JSON.stringify(old.vods || []) || (ended && !old.vodsdone))) {
+              await db.prepare("UPDATE docs SET json = json_set(json, '$.vods', json(?1), '$.vodsrc', ?2, '$.vodsdone', ?3) WHERE collection = ?4 AND id = ?5")
+                .bind(JSON.stringify(list), link, ended ? 1 : 0, rec.store + "/events", eid).run();
+              vdChanged = true;
+            }
+          }
+        }
+        if (changed || rkChanged || wcChanged || vdChanged) await bump();
+        return json({ ok: true, changed: changed || rkChanged || wcChanged || vdChanged, eventId: eid });
       }
 
       // full import: event, teams, matches. Fetches: 1 (event) + team pages + 1 per division (matches), well under 50 for

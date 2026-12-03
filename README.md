@@ -90,6 +90,7 @@ Needs Node.js and a free Cloudflare account.
 | Variable | |
 |---|---|
 | `ROBOTEVENTS_KEY` | VEX Events API key (secret). Needed to import events and to check team numbers at sign-up. |
+| `YOUTUBE_KEY` | Optional, secret. A free YouTube Data API v3 key (Google Cloud console → APIs & Services → enable *YouTube Data API v3* → Credentials → Create API key). Lets Recon jump straight to matches in an event's YouTube stream; without it those buttons open VEX Match Jumper instead. Uses a few of the 10,000 free daily units per event every 10 minutes. |
 | `ADMIN_CODE` | Optional, secret. Lets the owner reset or remove a team (see below). |
 | `TEAM_CODE` | Only for the original single-team install: the old Invictus code. The first time 52111A signs in with it, 52111A is set up as a team (its data space is `scout`). Can be removed afterwards. |
 | `LEGACY_TEAM`, `LEGACY_TEAM_NAME` | Optional overrides for that original team (default `52111A`, `Invictus`). |
