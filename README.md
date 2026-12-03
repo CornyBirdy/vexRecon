@@ -52,6 +52,7 @@ can reset the code (see Admin).
   `photos` collection (no extra table or storage service, nothing to set up), are fetched only when a team's page opens, and are
   never shown to spectators. A team keeps photos for its 5 most recent events (by start date); older ones are deleted automatically.
 - **Bracket**: once the finals begin, Matches → Bracket shows every elimination round with the scores and winners, and empty slots for what's still to come.
+- **Livestream**: a Watch live button on the Event home when the event is streamed. The link comes from VEX Events' Webcasts page (https://events.vex.com/webcasts, fetched by the server and shared by all teams, at most every 20 minutes), or the team pastes one (More → Livestream). YouTube and Vimeo streams also get **Find a match** and a **Watch** button on played matches, which open [VEX Match Jumper](https://jumper.robostem.org) at that match.
 - **Picklist**: drag or use the arrows; rank and OPR shown on each row. Alliance requests live here too, with an **Add to picklist** button.
 - **Live and offline**: teammates' changes show up within seconds; with no signal, changes are kept on the phone
   and sent when it's back (the header shows `Offline · 3 unsaved`).

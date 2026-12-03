@@ -161,6 +161,29 @@ let outbox = lsJ('outbox') || [], inflight = null, flushing = false, polling = f
 const SKU_RE = /(?<![A-Z0-9])[A-Z]{2,4}-[A-Z0-9]{2,8}-\d{2}-\d{3,7}(?![0-9])/i;
 const parseSku = t => ((String(t || '').match(SKU_RE) || [])[0] || '').toUpperCase();
 const skuOf = e => (e && e.sku) || parseSku(e && e.link);
+// ---------- Livestream ----------
+// e.webcast = the link VEX Events lists for the event (the server checks its Webcasts page), e.stream = a link the team pasted
+// (More → Livestream), which wins. VEX Match Jumper (jumper.robostem.org, by RoboSTEM) plays an event's YouTube or Vimeo stream
+// and jumps straight to a match in it; its links take the event code, our team and the match's VEX Events id (m.mid).
+const webUrl = u => { try { const x = new URL(String(u || '').trim()); return /^https?:$/.test(x.protocol) ? x.href : '' } catch (err) { return '' } };
+const streamOf = e => (e && (webUrl(e.stream) || webUrl(e.webcast))) || '';
+const streamName = u => { try { const x = new URL(u), h = x.hostname.replace(/^(www|m)\./, ''), ch = (x.pathname.match(/^\/(@[^/]+)/) || [])[1];
+  return (/(^|\.)(youtube\.com|youtu\.be)$/.test(h) ? 'YouTube' : /(^|\.)twitch\.tv$/.test(h) ? 'Twitch' : /(^|\.)vimeo\.com$/.test(h) ? 'Vimeo' : /(^|\.)(facebook\.com|fb\.watch)$/.test(h) ? 'Facebook' : h) + (ch ? ' · ' + decodeURIComponent(ch) : '') } catch (err) { return '' } };
+const jumpable = e => !!skuOf(e) && /^(YouTube|Vimeo)/.test(streamName(streamOf(e))); // Jumper only plays YouTube and Vimeo
+// A YouTube link to one video (not a channel) is handed to Jumper so it opens with that stream loaded: "vid" for a one-day event,
+// "vid1".."vid3" (one per day) otherwise, on today's day while the event is on (day 1 before it starts).
+const ytId = u => { try { const x = new URL(u), h = x.hostname.replace(/^(www|m)\./, ''); const id = h === 'youtu.be' ? x.pathname.slice(1) : /(^|\.)youtube\.com$/.test(h) ? (x.searchParams.get('v') || (x.pathname.match(/^\/(?:live|embed|shorts)\/([^/]+)/) || [])[1]) : ''; return /^[\w-]{11}$/.test(id || '') ? id : '' } catch (err) { return '' } };
+const evDay = d => { const [y, mo, da] = String(d).slice(0, 10).split('-').map(Number); return Date.UTC(y, mo - 1, da) / 864e5 };
+function jumperUrl(e, m) {
+  const q = new URLSearchParams({ sku: skuOf(e) }), id = ytId(streamOf(e));
+  if (id && e.start) {
+    const days = e.end ? evDay(e.end) - evDay(e.start) + 1 : 1, n = new Date(), today = Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()) / 864e5;
+    if (days <= 1) q.set('vid', id); else { const i = Math.min(3, days, Math.max(1, today - evDay(e.start) + 1)); q.set('vid' + i, id) }
+  }
+  if (US) q.set('team', US); if (m && m.mid) q.set('match', m.mid);
+  return 'https://jumper.robostem.org/?' + q;
+}
+const openOut = u => { if (u) window.open(u, '_blank', 'noopener') };
 
 async function api(path, body) {
   let r;
@@ -541,6 +564,7 @@ const nameChips = () => NAMES.map(n => `<button class="chip ${name === n ? 'on' 
 const empty = msg => `<p class="mut empty">${msg}</p>`;
 
 const IC_REFRESH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.2L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.5 4.2l1.5-1.7M20 20v-4.5h-4.5"/></svg>';
+const IC_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
 const IC_OUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
 // the event picker lives in the header so it is there on every tab; Update and Event page sit beside it
 function evBar() {
@@ -713,7 +737,17 @@ function vHome() {
   }
   return `<div class="home"><div class="greet"><div><p class="live ${stat.cls}">${stat.html}</p><h1>${spec ? esc(teamInfo.name || US) : esc(name || US)}${!spec && name ? ' <button class="link namechg" data-act="setname" data-v="">Change</button>' : ''}</h1></div></div>
   <section class="panel"><div class="phead"><h2>Event overview</h2></div>${rankStat(st, me, ts)}${recStat(ours)}</section>
-  ${nx}${AGENDA_ON ? agendaCard(e) : ''}</div>`;
+  ${nx}${streamCard(e, stat)}${AGENDA_ON ? agendaCard(e) : ''}</div>`;
+}
+
+// Livestream card on the Event home, only when the event has a stream (listed on VEX Events or pasted by the team).
+function streamCard(e, stat) {
+  const u = streamOf(e); if (!u) return '';
+  const live = stat.cls === 'now', mine = !!webUrl(e.stream);
+  return `<div class="card stream"><div class="nhead"><h2>Livestream</h2>${live ? '<span class="chip live-c"><span class="livedot"></span>Live now</span>' : ''}</div>
+  <p class="mut meta">${esc(streamName(u))} · ${mine ? (spec ? 'added by ' + esc(US) : 'added by your team') : 'listed on VEX Events'}</p>
+  <div class="foot">${jumpable(e) ? '<button data-act="jumper">Find a match</button>' : ''}<button class="p" data-act="watch">${IC_PLAY}${live ? 'Watch live' : 'Watch'}</button></div>
+  ${jumpable(e) ? '<p class="mut hint">Find a match opens the stream in VEX Match Jumper (by RoboSTEM), which skips straight to any match.</p>' : ''}</div>`;
 }
 
 function vEvent() {
@@ -737,10 +771,21 @@ function vMore() {
   if (spec) return vWatch();
   return `<div class="card"><h2>Event notes</h2>${noteBox('event', '', '', 'Anything about this event…')}</div>
   <details class="card" id="d-more" ${det('d-more', false)}><summary><h2>Add another event</h2></summary><h3>Find an event</h3>${ebHTML()}<h3>Or paste an event code or link</h3>${importForm('')}<h3>Or create one by hand</h3>${manualForm()}</details>
+  ${streamFold(e, sku)}
   ${sku ? '' : `<details class="card" id="d-link" ${det('d-link', false)}><summary><h2>Event link</h2></summary><input id="evlink" value="${esc(e.link || '')}" placeholder="Paste the VEX event link here" aria-label="Event link"></details>`}
   ${settingsCard()}
   <p class="mut fine quiet"><button class="link" data-act="about">About Recon</button> · <button class="link" data-act="changes">What’s new</button></p>
   <div class="foot"><button class="d" data-act="delev">Delete this event and all its notes</button></div>`;
+}
+
+function streamFold(e, sku) {
+  const listed = webUrl(e.webcast), mine = webUrl(e.stream);
+  const said = listed ? `<p class="mut">VEX Events lists this stream: <a href="${esc(listed)}" target="_blank" rel="noopener">${esc(streamName(listed))}</a>. Paste another link below to show that one instead.</p>`
+    : sku ? '<p class="mut">VEX Events doesn’t list a stream for this event yet (Recon checks every 15 minutes). If you know where it’s streamed, paste the link and everyone on the team, and spectators, get a Watch button on the Event home.</p>'
+    : '<p class="mut">Paste the link to the event’s stream and everyone on the team, and spectators, get a Watch button on the Event home.</p>';
+  return `<details class="card fold" id="d-stream" ${det('d-stream', false)}><summary><h2>Livestream</h2>${streamOf(e) ? `<span class="mut fsub">${esc(streamName(streamOf(e)))}</span>` : ''}</summary>${said}
+  <input id="evstream" type="url" inputmode="url" value="${esc(e.stream || '')}" placeholder="${listed ? 'Another stream link (optional)' : 'YouTube, Twitch or other stream link'}" aria-label="Livestream link" autocomplete="off" spellcheck="false">
+  <p class="mut hint" id="streammsg" role="status">${mine && listed ? 'Showing your link instead of the VEX Events one. Clear the box to go back.' : ''}</p></details>`;
 }
 
 // Teams: search + one row per team with the numbers people ask about most (rank, skills, OPR).
@@ -990,7 +1035,7 @@ function vMatches() {
   if (!evObj()) return empty('Pick an event first.');
   const hasElim = elimMatches().length > 0; if (mf === 'bracket' && !hasElim) mf = mfPrev;
   const all = matches(), inT = m => m.red.includes(mfT) || m.blue.includes(mfT), list = mf === 'bracket' ? [] : mf === 'all' ? all : mf === 'team' ? (mfT ? all.filter(inT) : []) : all.filter(m => side(m));
-  const st = stats(), me = st.by.get(US), playedN = all.filter(m => side(m) && scored(m)).length;
+  const st = stats(), me = st.by.get(US), playedN = all.filter(m => side(m) && scored(m)).length, jump = jumpable(evObj());
   const rankChip = me && me.rank != null ? `<span class="hchip">Rank ${me.rank} of ${teams().length}</span>` : '';
   if (mf === 'bracket') return `<button class="link back" data-act="bkback">‹ Matches</button>${vBracket()}`; // the bracket gets the whole page, with a way back
   const finals = elimMatches().length ? ser5() : null;
@@ -1007,7 +1052,7 @@ function vMatches() {
     const s = side(m), o = !spec && open[m.id], ps = mf === 'team' ? (m.red.includes(mfT) ? 'red' : 'blue') : s, ours = mf !== 'all' && !!ps; // Our matches: our alliance is always the left column, and the score reads us–them
     const sides = [['r', 'Red alliance', m.red, 'red'], ['b', 'Blue alliance', m.blue, 'blue']]; if (ours && ps === 'blue') sides.reverse();
     const rel = mf === 'team' ? miRow(IC_PEOPLE, `<b>${esc(mfT)}</b> with ${m[ps].filter(x => x !== mfT).map(esc).join(', ') || '–'} <span aria-hidden="true">·</span> against ${m[ps === 'red' ? 'blue' : 'red'].map(esc).join(', ')}`) : '';
-    return `<div class="card mcard ${s ? 'us' : ''}"><div class="mhead" ${spec ? '' : 'data-act="mopen" role="button" aria-expanded="' + !!o + '"'} data-id="${m.id}"><span class="num">${esc(m.label)}</span><span class="grow"></span>${spec ? '' : `<span class="chev ${o ? 'up' : ''}" aria-hidden="true">›</span>`}</div>
+    return `<div class="card mcard ${s ? 'us' : ''}"><div class="mhead" ${spec ? '' : 'data-act="mopen" role="button" aria-expanded="' + !!o + '"'} data-id="${m.id}"><span class="num">${esc(m.label)}</span><span class="grow"></span>${jump && m.mid && (m.ran || scored(m)) ? `<button type="button" class="mvid" data-act="jump" data-id="${esc(m.id)}" aria-label="Watch ${esc(m.label)} in the livestream">${IC_PLAY}Watch</button>` : ''}${spec ? '' : `<span class="chev ${o ? 'up' : ''}" aria-hidden="true">›</span>`}</div>
     ${whenRow(m, rel)}<div class="vs">${sides.map(([c, l, arr, col]) => sideBox(m, c, l, arr, col, !ours && s === col)).join('')}</div>
     ${o ? `<div class="mx ${justOpened === m.id ? 'reveal' : ''}">` + (s ? `<h3>Strategy</h3>${noteBox('match', m.id, 'strat', 'Our strategy for this match…')}<h3>Our alliance</h3>${noteBox('match', m.id, 'ally', 'What our partner said / their plan…')}<h3>Opposition</h3>${noteBox('match', m.id, 'opp', 'Weaknesses, tendencies…')}`
         : `<h3>Notes</h3>${noteBox('match', m.id, 'gen', 'What happened in this match…')}`) + `<div class="foot"><button class="d" data-act="clearmatch" data-id="${m.id}">Clear all notes for this match</button><button class="d" data-act="delmatch" data-id="${m.id}">Delete match</button></div></div>` : ''}</div>`
@@ -1529,6 +1574,9 @@ document.addEventListener('click', e => {
     const t = b.dataset.t, id = b.dataset.id, already = tab === 'matches' && mf === 'team' && mfT === t; mTeam = null; tab = 'matches'; ls('tab', tab); mf = 'team'; ls('mf', mf); mfT = t; ls('mft', mfT); navAnim = 'fwd'; render();
     const c = document.querySelector(`#app .mhead[data-id="${id}"]`)?.closest('.card'); if (c) setTimeout(() => { c.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'center' }); flash(c) }, already ? SLIDE_MS + 150 : 150);
   }
+  else if (a === 'watch') openOut(streamOf(evObj()));
+  else if (a === 'jumper') openOut(jumperUrl(evObj()));
+  else if (a === 'jump') { const m = S.matches.find(x => x.id === b.dataset.id); if (m) openOut(jumperUrl(evObj(), m)) }
   else if (a === 'gomatch') { const id = b.dataset.id; tab = 'matches'; ls('tab', tab); mf = 'ours'; ls('mf', mf); open[id] = true; justOpened = id; navAnim = 'fwd'; render(); const c = document.querySelector(`#app .mhead[data-id="${id}"]`); if (c) setTimeout(() => { c.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'start' }); flash(c.closest('.card')) }, 120) }
   else if (a === 'tview') { tv = b.dataset.v; ls('tv', tv); navAnim = 'seg'; render() }
   else if (a === 'bkopen') { mfPrev = mf === 'bracket' ? 'ours' : mf; mf = 'bracket'; ls('mf', mf); navAnim = 'fwd'; render() }
@@ -1577,6 +1625,11 @@ document.addEventListener('input', e => {
   else if (t.dataset.draft) { drafts[t.dataset.draft] = t.value; t.closest('.composer').classList.toggle('has', !!t.value.trim()) }
   else if (t.id === 'tsearch') { tq = t.value; filt(tq) }
   else if (t.id === 'ebq') { EB.q = t.value; clearTimeout(ebT); ebT = setTimeout(ebLoad, 350) }
+  else if (t.id === 'evstream') {
+    const id = ev, val = t.value.trim(), ok = !val || webUrl(val), msg = $('#streammsg');
+    if (msg) msg.textContent = ok ? '' : 'That doesn’t look like a link. It should start with https://';
+    clearTimeout(linkT); if (ok) linkT = setTimeout(() => { upd('events', id, { stream: val ? webUrl(val) : '' }); if (msg) msg.textContent = val ? 'Saved. The Watch button on the Event home uses this link.' : 'Cleared.' }, 600)
+  }
   else if (t.id === 'evlink') { const id = ev, val = t.value.trim(); clearTimeout(linkT); linkT = setTimeout(() => upd('events', id, { link: val }), 600) }
 });
 document.addEventListener('change', e => {

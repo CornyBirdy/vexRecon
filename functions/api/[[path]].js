@@ -101,7 +101,48 @@ function client(env) {
     }
     return out;
   }
-  return { re, all, left: () => FETCH_MAX - used, hasKey: !!env.ROBOTEVENTS_KEY };
+  async function page(url) { // a plain web page (no API key), counted like the API calls
+    if (used >= FETCH_MAX) throw new Error("Out of requests for this call");
+    used++;
+    const r = await fetch(url, { headers: { Accept: "text/html" } });
+    if (!r.ok) throw new Error(url + " said " + r.status);
+    return r.text();
+  }
+  return { re, all, page, left: () => FETCH_MAX - used, hasKey: !!env.ROBOTEVENTS_KEY };
+}
+
+// ---------- Livestreams ----------
+// The VEX Events API has no webcast field, but VEX Events publishes every event partner's webcast link on one public page,
+// https://events.vex.com/webcasts (a table: event with its code, start, end, webcast link; events that haven't ended yet).
+// One fetch covers every event, so the parsed list is shared by all teams in "_cache/webcasts" and fetched again at most every
+// WEBCAST_TTL. An event drops off that page once it is over, so each event keeps the link it was last given (e.webcast).
+const WEBCASTS = "https://events.vex.com/webcasts";
+const WEBCAST_TTL = 20 * 60000, WEBCAST_RETRY = 5 * 60000, WEBCAST_EVERY = 15 * 60000;
+const unent = (s) => s.replace(/&amp;/g, "&").replace(/&#0?39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+const webUrl = (u) => { try { const x = new URL(String(u || "").trim()); return /^https?:$/.test(x.protocol) && x.href.length <= 600 ? x.href : ""; } catch (err) { return ""; } };
+function parseWebcasts(html) {
+  const map = {};
+  for (const row of html.split(/<tr[\s>]/i).slice(1)) {
+    const td = row.split(/<td[\s>]/i).slice(1);
+    if (td.length < 4) continue;
+    const sku = (td[0].match(SKU_IN) || [])[0], href = (td[3].match(/href="([^"]+)"/i) || [])[1], url = href && webUrl(unent(href));
+    if (sku && url) map[sku.toUpperCase()] = url;
+  }
+  return map;
+}
+// The webcast link VEX Events lists for this event: a URL, "" when it isn't listed, or null when the list couldn't be read.
+async function webcastFor(db, x, sku) {
+  const cache = new Store(db, "", "_cache");
+  let doc = await cache.get("webcasts");
+  if (!doc || Date.now() - doc.t > (doc.ok ? WEBCAST_TTL : WEBCAST_RETRY)) {
+    try {
+      const map = parseWebcasts(await x.page(WEBCASTS));
+      if (!Object.keys(map).length) throw new Error("no webcasts found on the page");
+      doc = { t: Date.now(), ok: true, map };
+    } catch (err) { doc = { t: Date.now(), ok: false, map: (doc && doc.map) || {} }; } // keep the last good list, try again in a few minutes
+    await cache.set("webcasts", doc);
+  }
+  return doc.map[sku] !== undefined ? doc.map[sku] : doc.ok ? "" : null;
 }
 
 // A match counts as played when VEX Events marks it scored, or, because some events never set that flag, when it has started and
@@ -119,7 +160,7 @@ async function matchDocs(x, eid, reid, divs) {
       const r = m.round, n = m.matchnum;
       const label = r === 1 || r === 2 ? PRE[r] + n : r === 5 ? "F" + n : (PRE[r] || "M") + m.instance + "-" + n;
       docs.push([`matches/${eid}_${d}_${r}_${m.instance}_${n}`, {
-        eventId: eid, label, round: r, inst: m.instance || 0, n, order: (BASE[r] ?? 9000) + (m.instance || 0) * 100 + n, // inst = the bracket slot in an elimination round (QF #2), n = which match of that series
+        eventId: eid, mid: m.id || null, label, round: r, inst: m.instance || 0, n, order: (BASE[r] ?? 9000) + (m.instance || 0) * 100 + n, // mid = the match's VEX Events id (VEX Match Jumper links use it), inst = the bracket slot in an elimination round (QF #2), n = which match of that series
         red: tm(al("red")), blue: tm(al("blue")),
         field: m.field ? String(m.field) : "", sched: m.scheduled || null, ran: m.started || null, // field name, scheduled time, time it actually started (as VEX Events gives them, with the venue's UTC offset)
         rs: done(m) && al("red") ? al("red").score : null, bs: done(m) && al("blue") ? al("blue").score : null,
@@ -537,7 +578,7 @@ export async function onRequest({ request: req, env }) {
       const res = await db.batch([
         store.drop("events/" + eid),
         ...["teams", "matches", "notes", "rankings", "stats", "photos"].map((c) => del.bind(rec.store + "/" + c, eid)),
-        ...["_mh_", "_imp_", "_rk_", "_stl_"].map((p) => store.drop(p + eid)),
+        ...["_mh_", "_imp_", "_rk_", "_stl_", "_wc_"].map((p) => store.drop(p + eid)),
       ]);
       const deleted = res.slice(0, 7).reduce((n, r) => n + ((r.meta && r.meta.changes) || 0), 0);
       await bump();
@@ -627,8 +668,22 @@ export async function onRequest({ request: req, env }) {
           } catch (err) { /* keep the skills we have */ }
         }
         if (rkChanged) await store.set("rankings/" + eid, { eventId: eid, list, sk, t: Date.now() });
-        if (changed || rkChanged) await bump();
-        return json({ ok: true, changed: changed || rkChanged, eventId: eid });
+        // The event's livestream link, checked every WEBCAST_EVERY until a day after the event ends (partners often add it late)
+        let wcChanged = false;
+        const ended = old.end && Date.now() - Date.parse(old.end) > 2 * 864e5;
+        if (!ended && x.left() > 1) {
+          const wk = "_wc_" + eid, wl = await store.get(wk);
+          if (!wl || Date.now() - wl.t > WEBCAST_EVERY) {
+            await store.set(wk, { t: Date.now() });
+            const wc = await webcastFor(db, x, old.sku || sku);
+            if (wc && wc !== old.webcast) { // only ever set or replace it: once the event is over VEX Events stops listing it
+              await db.prepare("UPDATE docs SET json = json_set(json, '$.webcast', ?1) WHERE collection = ?2 AND id = ?3").bind(wc, rec.store + "/events", eid).run();
+              wcChanged = true;
+            }
+          }
+        }
+        if (changed || rkChanged || wcChanged) await bump();
+        return json({ ok: true, changed: changed || rkChanged || wcChanged, eventId: eid });
       }
 
       // full import: event, teams, matches. Fetches: 1 (event) + team pages + 1 per division (matches), well under 50 for
@@ -646,6 +701,7 @@ export async function onRequest({ request: req, env }) {
       for (const t of teams)
         docs.push([`teams/${eid}_${t.number}`, { eventId: eid, number: t.number, name: t.team_name || "", school: t.organization || "" }]);
       const md = await matchDocs(x, eid, e.id, divs);
+      try { const wc = await webcastFor(db, x, sku); if (wc) docs[0][1].webcast = wc; await store.set("_wc_" + eid, { t: Date.now() }); } catch (err) { /* the quick refresh tries again */ }
       let rd = null;
       if (x.left() > divs.length + 1) { try { rd = await rankDoc(x, eid, e.id, divs); } catch (err) { rd = null; } }
       await store.setMany(rd ? [...docs, ...md, rd] : [...docs, ...md]);

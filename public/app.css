@@ -325,3 +325,11 @@ body.out #sync{display:none}
 .chip.mc .nmw small{display:block;min-height:0;overflow:hidden;font:400 12.5px/1.35 var(--font);text-overflow:ellipsis;white-space:nowrap;color:inherit}
 body.mnames .chip.mc .nmw{grid-template-rows:1fr;opacity:1;visibility:visible;transition-delay:0s}
 .vs .side{min-width:0}
+
+/* livestream: the Event home card, and the Watch button on played match cards (opens the match in VEX Match Jumper) */
+.stream .foot button{display:inline-flex;align-items:center;gap:6px}
+.stream .foot svg,.mvid svg{width:15px;height:15px;fill:currentColor;stroke:none;flex:none}
+.stream .meta{margin:0}
+.chip.live-c{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:13px;font-weight:600;color:var(--success);background:var(--success-soft);border-color:transparent}
+button.mvid{min-height:30px;padding:0 var(--s-3);font-size:13px;display:inline-flex;align-items:center;gap:5px;color:var(--accent-text)}
+.mvid svg{width:12px;height:12px}
