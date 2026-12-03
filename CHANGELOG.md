@@ -13,6 +13,9 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 - **A "This event" section on every team's page.** Their rank (tap it to jump to them in the Rankings list), record, win points with AP and SP, and their skills at this event (driver and auton scores, runs, and combined rank). An **Advanced stats** fold-out has OPR, DPR, CCWM, average and high score, and SP.
 - **AP and SP, with an explanation.** **AP** is autonomous points and **SP** is strength of schedule points, the two tiebreakers after win points (WP). They show on each team's Rankings card and on the team's page, with a short note on what WP, AP and SP mean. They only show once VEX Events has official rankings.
 
+### Fixed
+- **A team no longer shows "no skills" just because VEX Events didn't answer.** If VEX Events was busy or timed out while loading a team's season, that team used to look like it had never run skills. Failed requests are now tried again, a team that still didn't load is marked **couldn't load** instead of a plain dash, and tapping **Refresh** retries only those teams (even within 10 minutes of the last load).
+
 ### Changed
 - **Teams in the match lists are plain pills.** The green and red colouring (ally or opponent of ours) is gone, so there is no red team on a blue alliance; our own team keeps its soft highlight.
 - **A team's page shows its robot photos at the top** (tap one for full size; adding and deleting stay in the scouting form), **Scouting entries now fold out inside the Scouting card**, and **Matches says it in words:** the next match (when, and whether it is with or against us), how many they have won and lost of those played, and which matches are with or against us. The full list of match numbers is behind **All matches**.

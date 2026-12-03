@@ -399,11 +399,10 @@ function summarize(t, sk, rk, aw) {
 
 async function teamStats(x, t, season, reid) {
   const q = "?season%5B%5D=" + season;
-  const [sk, rk, aw] = await Promise.all([
-    x.all(`/teams/${t.id}/skills${q}`).catch(() => null),
-    x.all(`/teams/${t.id}/rankings${q}`).catch(() => null),
-    x.all(`/teams/${t.id}/awards${q}`).catch(() => null),
-  ]);
+  // a request that fails (rate limit, timeout) is tried once more after a moment, so one hiccup doesn't leave a team with
+  // "no skills" when it really has some
+  const get = (p) => x.all(p).catch(() => sleep(1200).then(() => x.all(p)).catch(() => null));
+  const [sk, rk, aw] = await Promise.all([get(`/teams/${t.id}/skills${q}`), get(`/teams/${t.id}/rankings${q}`), get(`/teams/${t.id}/awards${q}`)]);
   if (!sk && !rk && !aw) return { n: t.number, loc: t.loc, gr: t.gr, rb: t.rb, err: 1 };
   return summarize({ ...t, reid }, sk, rk, aw);
 }
@@ -598,7 +597,8 @@ export async function onRequest({ request: req, env }) {
         const lk = await store.get(lockKey);
         if (lk && Date.now() - lk.t < 90000) return json({ ok: true, busy: true });
         const cur = await store.get("stats/" + eid);
-        if (!body.force && cur && cur.t && Date.now() - cur.t < 600000) return json({ ok: true, fresh: true, done: true });
+        const incomplete = cur && cur.teams && Object.values(cur.teams).some((r) => r.err || r.part);
+        if (!body.force && cur && cur.t && !incomplete && Date.now() - cur.t < 600000) return json({ ok: true, fresh: true, done: true });
         const teams = await x.all(`/events/${evDoc.reid}/teams`);
         let season = evDoc.season;
         if (!season) { const one = await x.re("/events/" + evDoc.reid); season = one.season && one.season.id; }
@@ -613,8 +613,10 @@ export async function onRequest({ request: req, env }) {
         if (!lock || !lock.roster) return json({ error: "The refresh was interrupted. Tap Refresh to start again." }, 409);
       }
       const slice = lock.roster.slice(off, off + CHUNK);
-      const res = await Promise.all(slice.map((t) => teamStats(x, t, lock.season, evDoc.reid)));
       const doc = (await store.get("stats/" + eid)) || {};
+      // teams that loaded completely last time are kept (unless this is a forced refresh or an old one); only the incomplete ones are fetched again
+      const keep = (n) => { const r = doc.teams && doc.teams[n]; return !body.force && r && !r.err && !r.part && doc.t && Date.now() - doc.t < 600000 && doc.season === lock.season; };
+      const res = await Promise.all(slice.map((t) => keep(t.number) ? doc.teams[t.number] : teamStats(x, t, lock.season, evDoc.reid)));
       doc.eventId = eid; doc.season = lock.season; doc.teams = doc.teams || {};
       for (const r of res) doc.teams[r.n] = r;
       const next = off + CHUNK, done = next >= lock.roster.length;

@@ -117,6 +117,8 @@ const rec = r => r.w + '-' + r.l + '-' + r.t;
 const stDoc = () => S.stats.find(s => s.eventId === ev);
 const stOf = n => { const d = stDoc(); return d && d.teams && d.teams[n] && !d.teams[n].err ? d.teams[n] : null };
 const has = v => v != null;
+// VEX Events didn't answer for this team's season (or only partly): its skills are unknown, not zero
+const stMiss = n => { const d = stDoc(), r = d && d.teams && d.teams[n]; return !!r && (!!r.err || (!!r.part && r.d == null && r.p == null)) };
 const sumOf = (a, b) => has(a) || has(b) ? (a || 0) + (b || 0) : null;
 // d = driver, p = programming (autonomous), c = the two added together, a = average of c across the events they've done
 // The event's live skills (from VEX Events, refreshed with the scores) win over the season crawl, which can be hours old.
@@ -131,7 +133,7 @@ function skillOf(n, scope) {
   return { d, p, c: sumOf(d, p), a: s ? sumOf(s.dAvg, s.pAvg) : null };
 }
 function skillRows(scope, by) {
-  const rows = teams().map(t => ({ team: t.number, ...(skillOf(t.number, scope) || { d: null, p: null, c: null, a: null }) }));
+  const rows = teams().map(t => { const k = skillOf(t.number, scope); return { team: t.number, ...(k || { d: null, p: null, c: null, a: null }), miss: scope === 'season' && (!k || k.c == null) && stMiss(t.number) } });
   rows.sort((a, b) => (b[by] ?? -1) - (a[by] ?? -1) || (b.c ?? -1) - (a.c ?? -1) || a.team.localeCompare(b.team, undefined, { numeric: true }));
   return rows;
 }
@@ -863,7 +865,7 @@ function vSkills() {
   ]) : `<p class="mut">${scp === 'event' ? 'Nobody has a skills run at this event yet.' : 'No skills scores found for these teams this season.'}</p>`}
   ${segBar([['c', 'Sort: Combined'], ['d', 'Sort: Driver'], ['p', 'Sort: Auton']], sko, 'sksort')}
   <div class="tblwrap"><table class="rk"><thead><tr><th>#</th><th>Team</th><th>Combined</th><th>Driver</th><th>Auton</th>${scp === 'season' ? '<th>Avg</th>' : ''}</tr></thead><tbody>
-  ${rows.map((r, i) => `<tr class="${r.team === US ? 'us' : ''}" data-act="team" data-t="${esc(r.team)}" data-flip="${esc(r.team)}"><td>${r[sko] != null ? i + 1 : '–'}</td><td><b>${esc(r.team)}</b></td><td class="${sko === 'c' ? 'hi' : ''}">${fmt(r.c)}</td><td class="${sko === 'd' ? 'hi' : ''}">${fmt(r.d)}${runsOf(r.da)}</td><td class="${sko === 'p' ? 'hi' : ''}">${fmt(r.p)}${runsOf(r.pa)}</td>${scp === 'season' ? `<td>${fmt(r.a)}</td>` : ''}</tr>`).join('')}
+  ${rows.map((r, i) => `<tr class="${r.team === US ? 'us' : ''}" data-act="team" data-t="${esc(r.team)}" data-flip="${esc(r.team)}"><td>${r[sko] != null ? i + 1 : '–'}</td><td><b>${esc(r.team)}</b>${r.miss ? ' <small class="runs" title="VEX Events didn’t answer for this team. Tap Refresh to try again.">couldn’t load</small>' : ''}</td><td class="${sko === 'c' ? 'hi' : ''}">${fmt(r.c)}</td><td class="${sko === 'd' ? 'hi' : ''}">${fmt(r.d)}${runsOf(r.da)}</td><td class="${sko === 'p' ? 'hi' : ''}">${fmt(r.p)}${runsOf(r.pa)}</td>${scp === 'season' ? `<td>${fmt(r.a)}</td>` : ''}</tr>`).join('')}
   </tbody></table></div>
   ${scp === 'event' && rows.some(r => has(r.da) || has(r.pa)) ? `<p class="mut">Runs so far: <b>${rows.reduce((n, r) => n + (r.da || 0), 0)}</b> driver, <b>${rows.reduce((n, r) => n + (r.pa || 0), 0)}</b> autonomous, as VEX Events counts them.</p>` : ''}
   <p class="mut">Ranked by ${sortName} score ${scopeName}, among the teams at this event. ${scp === 'season' ? 'Avg = average combined score across the events they’ve done skills at. ' : ''}Tap a team for its full season.</p>
