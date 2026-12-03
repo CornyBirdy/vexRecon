@@ -1531,6 +1531,49 @@ function ask(title, msg, ok) {
   });
 }
 
+// ---------- hidden admin menu: tap the Invictus logo 11 times ----------
+// The admin code is only ever held in the input box and one request; it is never stored or kept in a variable.
+let logoTaps = 0, logoT;
+function adminMenu() {
+  if ($('#dlg')) return;
+  const prev = document.activeElement, d = document.createElement('div'); d.id = 'dlg';
+  d.innerHTML = `<div class="dbox" role="dialog" aria-modal="true" aria-labelledby="adm_t"><h2 id="adm_t">Admin</h2><p class="mut">Reset or remove a team’s code.</p>
+  <input id="adm_code" type="password" autocomplete="off" placeholder="Admin code" aria-label="Admin code"><input id="adm_team" autocapitalize="characters" autocomplete="off" placeholder="Team number, e.g. 52111A" aria-label="Team number">
+  <p class="mut" id="adm_msg" role="status" style="min-height:1.4em"></p>
+  <div class="foot"><button type="button" data-r="x">Close</button><button type="button" class="dng" data-r="remove">Remove team</button><button type="button" class="p" data-r="reset">New code</button></div></div>`;
+  const wipe = () => { const c = $('#adm_code'); if (c) c.value = '' };
+  const end = () => { wipe(); document.removeEventListener('keydown', key, true); const fin = () => { d.remove(); if (prev && prev.isConnected) prev.focus({ preventScroll: true }) }; if (reduced()) fin(); else { d.classList.add('closing'); setTimeout(fin, 160) } };
+  const key = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); end() } };
+  const say = t => { $('#adm_msg').textContent = t };
+  let busy = false;
+  async function go(action, btn) {
+    if (busy) return;
+    const c = $('#adm_code').value, t = norm($('#adm_team').value);
+    if (!c || !t) { say('Enter the admin code and a team number.'); return }
+    if (action === 'remove' && !sure(btn)) return;
+    busy = true; say('Working…');
+    try {
+      const r = await fetch(API + '/admin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ adminCode: c, team: t, action }) });
+      const j = await r.json().catch(() => ({}));
+      wipe();
+      if (!r.ok) { say(j.error || 'Error ' + r.status); return }
+      if (action === 'reset') {
+        $('#adm_msg').innerHTML = `Team ${esc(t)} new code: <span class="codeval" style="display:inline-flex;min-height:0;padding:2px 8px">${esc(j.code)}</span>`;
+        copyText(j.code).then(() => toast('Code copied'), () => {});
+      } else say('Team ' + t + ' removed.');
+    } catch (e) { say('No connection.') } finally { busy = false }
+  }
+  d.addEventListener('click', e => { if (e.target === d) { end(); return } const b = e.target.closest('[data-r]'); if (!b) return; if (b.dataset.r === 'x') end(); else go(b.dataset.r, b) });
+  d.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go('reset') } });
+  document.addEventListener('keydown', key, true);
+  document.body.appendChild(d); $('#adm_code').focus();
+}
+document.addEventListener('click', e => {
+  if (!e.target.closest || !e.target.closest('.credit img')) return;
+  clearTimeout(logoT); logoT = setTimeout(() => { logoTaps = 0 }, 3000);
+  if (++logoTaps >= 11) { logoTaps = 0; adminMenu() }
+});
+
 // ---------- events ----------
 function sure(b) {
   if (b.dataset.armed) return true;

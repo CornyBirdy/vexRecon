@@ -104,6 +104,8 @@ quick refresh if there are too many calls left. The team code check is kept ligh
 The phones check for changes every 10 seconds, which stays well inside D1's free reads.
 
 ### Admin
+Easiest: on the welcome screen or About, tap the Invictus logo 11 times. A dialog asks for the admin code and a team number, then gives a new code or removes the team. Or from a terminal:
+
 If someone sets up a team number that isn't theirs, or a team has lost both its code and its recovery key:
 
 ```

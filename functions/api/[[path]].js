@@ -513,7 +513,13 @@ export async function onRequest({ request: req, env }) {
       const reg = new Store(db, "", "_registry");
       if (path === "/admin") { // owner-only: reset a team's code or remove it (for squatted team numbers)
         const ADMIN = env.ADMIN_CODE;
-        if (!ADMIN || !same(body.adminCode, ADMIN)) return json({ error: "Wrong admin code" }, 401);
+        const af = (await reg.get("_afail")) || { n: 0, t: 0 }, fresh = Date.now() - af.t < 10 * 60000;
+        if (fresh && af.n >= 5) return json({ error: "Too many wrong admin codes. Try again in a few minutes." }, 429);
+        if (!ADMIN || !same(body.adminCode, ADMIN)) {
+          await reg.set("_afail", { n: fresh ? af.n + 1 : 1, t: Date.now() });
+          return json({ error: "Wrong admin code" }, 401);
+        }
+        if (af.n) await reg.delete("_afail");
         const number = tid(body.team), rec = await reg.get(number);
         if (!rec) return json({ error: "No such team" }, 404);
         if (body.action === "reset") { const code = newCode(); await reg.set(number, { ...rec, norm: true, ...(await hashCode(code)) }); return json({ ok: true, code }); }
