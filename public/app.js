@@ -402,12 +402,14 @@ let dragging = false;
 // a new view fades in, rows that moved glide to their new place (FLIP), a newly opened section slides open,
 // notes that weren't on screen before fade in, and the team sheet slides up. Nothing moves with reduce-motion on.
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+// one soft curve for everything that moves (the same as --ease in tokens.css): starts gently, most of the way there by half time, no overshoot
+const EASE = 'cubic-bezier(0.3, 0.3, 0.1, 1)';
 let lastView = '', modalShown = false, justOpened = null, seenNotes = null, renderedAt = 0, tq = '';
 const viewKey = () => [ev, tab, tab === 'event' ? tv : '', tab === 'matches' ? mf : '', tab === 'scout' ? sf : '', tab === 'scout' && draft ? draft.id : '', name ? 1 : 0].join('|');
 function flipCapture() { const m = new Map(); document.querySelectorAll('#app [data-flip]').forEach(e => m.set(e.dataset.flip, e.getBoundingClientRect().top)); return m }
 function flipPlay(m) {
   if (reduced()) return;
-  document.querySelectorAll('#app [data-flip]').forEach(e => { const t = m.get(e.dataset.flip); if (t == null) return; const dy = t - e.getBoundingClientRect().top; if (Math.abs(dy) > 1) e.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,.7,.2,1)' }) });
+  document.querySelectorAll('#app [data-flip]').forEach(e => { const t = m.get(e.dataset.flip); if (t == null) return; const dy = t - e.getBoundingClientRect().top; if (Math.abs(dy) > 1) e.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 260, easing: EASE }) });
 }
 let scrollAnim = 0;
 function easeScroll(to) {
@@ -442,7 +444,7 @@ const fresh = n => seenNotes && !seenNotes.has(n.id) ? 'fresh' : '';
 
 // A real slide: the old content is kept as a ghost that travels out while the new content travels the whole way in.
 let segClicked = null;
-const SLIDE_MS = 440, SLIDE_EASE = 'cubic-bezier(0.32, 0.72, 0, 1)', SLIDE_GAP = 16;
+const SLIDE_MS = 440, SLIDE_EASE = EASE, SLIDE_GAP = 16;
 // rect: where the old content sits; clip: the column it must stay inside while it slides (so nothing leaks into the side margins on a wide screen)
 // Only what is on screen needs to slide away, so cloning the whole old page (a long match list is hundreds of nodes) is wasted work:
 // keep the children that touch the viewport and move the start to the first of them.
@@ -469,7 +471,7 @@ function ghostGo(g, dir, d) {
 const slideIn = (el, dir, d) => el.animate([{ transform: `translateX(${dir * d}px)` }, { transform: 'none' }], { duration: SLIDE_MS, easing: SLIDE_EASE, fill: 'backwards' });
 
 // Segmented controls: one highlight that glides to the chosen item, and the content under it slides the way you went.
-const SEG_SLIDE = new Set(['rkview', 'mfilter', 'sfilter', 'tview', 'sksope', 'ebscope', 'wmode']);
+const SEG_SLIDE = new Set(['mfilter', 'sfilter', 'tview', 'sksope', 'ebscope', 'wmode']);
 const segBtns = s => [...s.querySelectorAll(':scope > button')];
 function segSnap() {
   const m = {};
@@ -483,7 +485,7 @@ function segPlace(snap, ghost) {
     let p = s.querySelector(':scope > .segpill'); if (!p) { p = document.createElement('i'); p.className = 'segpill'; s.appendChild(p) }
     const l = b.offsetLeft, w = b.offsetWidth; p.style.width = w + 'px'; p.style.transform = `translateX(${l}px)`; s.classList.add('pilled');
     const from = snap && snap[s.dataset.seg]; if (!from || from.i === i || reduced()) return;
-    p.animate([{ width: from.w + 'px', transform: `translateX(${from.l}px)` }, { width: w + 'px', transform: `translateX(${l}px)` }], { duration: 440, easing: 'cubic-bezier(0.34, 1.4, 0.64, 1)' });
+    p.animate([{ width: from.w + 'px', transform: `translateX(${from.l}px)` }, { width: w + 'px', transform: `translateX(${l}px)` }], { duration: 440, easing: EASE });
     if (!SEG_SLIDE.has(s.dataset.seg)) return;
     const dir = i > from.i ? 1 : -1, d = slideDist(s.getBoundingClientRect().width); let n = s.nextElementSibling, k = 0;
     if (ghost && ghost.dataset.seg === s.dataset.seg) ghostGo(ghost, dir, d);
@@ -538,6 +540,7 @@ function render() {
   if (keepScroll && !reduced()) { void document.documentElement.scrollHeight; if (Math.abs(scrollY - y) > 1) scrollTo({ top: y, behavior: 'instant' }) }
   if (ghost && ghost.dataset.seg && !ghost.getAnimations().length) ghost.remove();
   if (!same) for (const k in lastCounts) delete lastCounts[k];
+  if (justOpened && !reduced()) { const mx = $('#app .mx.reveal'); if (mx) growFold(mx, true) }
   lastView = key; justOpened = null; countUp();
   const md = $('#modal');
   if (mTeam === ':watch') watchPaint(); else $('#mbody').innerHTML = mTeam === ':about' ? vAbout() : mTeam === ':changes' ? vChanges() : mTeam ? vTeam(mTeam) : '';
@@ -567,6 +570,39 @@ document.addEventListener('toggle', e => {
   if (d.open && was !== true && performance.now() - renderedAt > 60 && !reduced()) replay(d, 'reveal');
   if (d.open) { ebKick(); segPlace() }
 }, true);
+// Folded sections ease open and shut instead of jumping: the box grows or shrinks to its new height while what's below
+// follows it, and the content fades. A second tap mid-way turns it around from where it is. Reduce-motion: it just toggles.
+const FOLD_MS = 300;
+function foldTo(d, opening) {
+  const s = d.querySelector(':scope > summary'); if (!s) return;
+  const from = d.getBoundingClientRect().height; // mid-animation this is the height it has got to
+  if (d._fold) { const o = d._fold; d._fold = null; o.cancel() }
+  const cs = getComputedStyle(d), shut = s.getBoundingClientRect().height + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
+  d.classList.add('folding'); d.classList.toggle('shutting', !opening); d._opening = opening;
+  if (opening) d.open = true; else dState[d.id] = false; // a redraw half-way through closing keeps it shut
+  const to = opening ? d.getBoundingClientRect().height : shut, body = [...d.children].filter(c => c !== s);
+  body.forEach(c => c.getAnimations().forEach(x => x.cancel()));
+  const a = d.animate([{ height: from + 'px' }, { height: to + 'px' }], { duration: FOLD_MS, easing: EASE, fill: 'forwards' });
+  d._fold = a;
+  body.forEach(c => c.animate(opening ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 1 }, { opacity: 0 }], { duration: opening ? FOLD_MS : FOLD_MS * .6, easing: 'ease-out', fill: 'forwards' }));
+  const end = () => { if (d._fold !== a) return; d._fold = null; if (!opening) d.open = false; d.classList.remove('folding', 'shutting'); body.forEach(c => c.getAnimations().forEach(x => x.cancel())); a.cancel() };
+  a.onfinish = end;
+}
+document.addEventListener('click', e => {
+  const s = e.target.closest('summary'), d = s && s.parentElement;
+  if (!d || d.tagName !== 'DETAILS' || d.querySelector(':scope > summary') !== s || reduced()) return;
+  e.preventDefault(); foldTo(d, d._fold ? !d._opening : !d.open);
+}, true);
+// A panel that isn't a <details> (filters, a match's notes) eases open and shut the same way (height + padding + fade).
+// Closing keeps its end state ('forwards') so it doesn't spring back to full height for a frame before it's removed.
+function growFold(el, opening, done) {
+  // flow-root while it moves, so a child's top margin stays inside the box being measured and clipped (no jump at the end)
+  const cs = getComputedStyle(el); if (cs.display === 'block') el.style.display = 'flow-root';
+  const k = { height: el.offsetHeight + 'px', paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom, marginTop: cs.marginTop, opacity: 1 }, z = { height: '0px', paddingTop: '0px', paddingBottom: '0px', marginTop: '0px', opacity: 0 };
+  el.style.overflow = 'hidden';
+  const an = el.animate(opening ? [z, k] : [k, z], { duration: FOLD_MS, easing: EASE, fill: opening ? 'none' : 'forwards' });
+  an.onfinish = () => { el.style.overflow = ''; el.style.display = ''; if (done) done() };
+}
 
 // Note boxes: one line until you tap in; "Add" lights up once there's text. Half-typed notes survive re-renders.
 const drafts = {};
@@ -862,6 +898,9 @@ function vTeamList() {
 // Rankings. Four layouts to try (the Layout row is temporary, so the best one can be kept): "vex" = like the VEX Events app, "compact" = dense text
 // lines, "table" = one row per team with every number, "bars" = the numbers as small bars you can compare at a glance.
 let rkv = ls('rkv') || 'vex';
+// people pick a layout once, so it sits behind a small button in the card's corner (remembered on this device)
+const RK_LAYOUTS = [['vex', 'Cards (like VEX Events)'], ['compact', 'Compact'], ['table', 'Table'], ['bars', 'Bars']];
+const IC_LAYOUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>';
 function vRank() {
   const st = stats(), rows = [...st.by.entries()].map(([team, r]) => ({ ...r, team }));
   if (!rows.length) return '<div class="card"><h2>Rankings</h2><p class="mut">No qualification matches have been scored yet. Rankings and OPR show up here once they are.</p></div>';
@@ -889,10 +928,8 @@ function vRank() {
       <div class="rkc2">${rec(r)} · <b>${r.wp ?? '–'}</b> WP · <b>${r.ap ?? '–'}</b> AP · <b>${r.sp ?? '–'}</b> SP</div>
       <div class="bars">${bar('OPR', r.opr, f1(r.opr), Math.max(0, r.opr ?? 0) / mo)}${bar('DPR', r.dpr, f1(r.dpr), Math.max(0, r.dpr ?? 0) / md, 'low')}${bar('CCWM', r.ccwm ?? 0, sgn(r.ccwm), (r.ccwm ?? 0) / mc, 'dual')}</div></div></div>`).join('')}</div>`;
   }
-  return `<div class="card rkcard"><h2>Rankings</h2><p class="mut">${st.official ? 'Official rankings from VEX Events.' : 'Calculated from qualification scores (win points, then OPR). Official rankings replace these once VEX Events has them.'} Sort by:</p>
+  return `<div class="card rkcard"><div class="nhead"><h2>Rankings</h2><button type="button" class="ib sm" data-act="rklayout" aria-haspopup="listbox" aria-expanded="false" aria-label="Layout: ${esc(RK_LAYOUTS.find(x => x[0] === view)[1])}" title="Layout">${IC_LAYOUT}</button></div><p class="mut">${st.official ? 'Official rankings from VEX Events.' : 'Calculated from qualification scores (win points, then OPR). Official rankings replace these once VEX Events has them.'} Sort by:</p>
   ${segBar([['rank', 'Rank'], ['opr', 'OPR'], ['dpr', 'DPR'], ['ccwm', 'CCWM']], by, 'rksort')}
-  <p class="mut rklay">Trying layouts, pick the one you like:</p>
-  ${segBar([['vex', 'VEX'], ['compact', 'Compact'], ['table', 'Table'], ['bars', 'Bars']], view, 'rkview')}
   ${list}
   <p class="mut"><b>WP</b> win points (2 for a win, 1 for a tie). <b>AP</b> autonomous points, the first tiebreaker. <b>SP</b> strength of schedule points, the next tiebreaker: the losing alliance’s score in each of the team’s matches, added up. ${st.official ? '' : 'AP and SP only show once VEX Events has official rankings. '}<b>OPR</b> ≈ points a team adds to its alliance, <b>DPR</b> ≈ points the other alliance scores against it (lower is better), <b>CCWM</b> = OPR − DPR. Average and high score are on each team’s page.</p></div>`;
 }
@@ -931,7 +968,7 @@ function vSkills() {
 // ---------- event browser: find an event on VEX Events instead of typing its code ----------
 // Results come from the server (/api/events). Typing filters them there (after a short pause); the list is painted
 // straight into #ebres so typing in the search box never fights with a full re-render.
-let EB = { scope: ls('ebs') || 'mine', q: '', list: null, total: 0, busy: false, err: '', msg: '', f: { country: '', region: '', city: '', level: '', when: '', hide: false } }, ebT, ebSeq = 0;
+let EB = { scope: 'soon', q: '', list: null, total: 0, busy: false, err: '', msg: '', f: { country: '', region: '', city: '', level: '', when: '', hide: false } }, ebT, ebSeq = 0;
 // Event lists are remembered for 10 minutes (per tab and search), so switching tabs or coming back is instant.
 const EBC = lsJ('ebc') || {}, EB_TTL = 10 * 60000;
 const ebKey = () => EB.scope + '|' + EB.q.trim().toLowerCase(), ebFresh = k => EBC[k] && Date.now() - EBC[k].t < EB_TTL;
@@ -1336,7 +1373,7 @@ function seasonCard(num) {
   const all = skillRows('season', 'c'), idx = all.findIndex(r => r.team === num), c = sumOf(s.d, s.p), got = all.filter(r => r.c != null).length;
   const hist = (s.ev || []).slice().reverse(), sh = (s.sh || []).slice().reverse();
   const here = id => id === e.reid ? ' <span class="pill">this event</span>' : '';
-  return fold('d-season', 'Season stats', `<p class="mut">${esc([s.loc, s.gr, s.rb ? 'Robot: ' + s.rb : ''].filter(Boolean).join(' · '))}${s.part ? ' · some data is missing, Refresh on the Skills page to retry' : ''}</p>
+  return fold('d-season', 'Season stats', `<p class="mut">${esc([s.gr, s.rb ? 'Robot: ' + s.rb : ''].filter(Boolean).join(' · '))}${s.part ? ' · some data is missing, Refresh on the Skills page to retry' : ''}</p>
   <h3>Skills</h3>
   ${tiles([[fmt(c), 'Combined', c != null && idx >= 0 ? 'Rank ' + (idx + 1) + ' of ' + got + ' here' : ''], [fmt(s.d), 'Best driver', s.dAvg != null ? 'avg ' + fmt(s.dAvg) : ''], [fmt(s.p), 'Best auton', s.pAvg != null ? 'avg ' + fmt(s.pAvg) : '']])}
   ${sh.length ? `<div class="tblwrap"><table class="rk sm"><thead><tr><th>Event</th><th>Driver</th><th>Auton</th><th>Total</th></tr></thead><tbody>${sh.map(x => `<tr><td>${esc(x.n)}${here(x.id)}</td><td>${fmt(x.d)}${x.da ? ` <small>(${x.da} tries)</small>` : ''}</td><td>${fmt(x.p)}${x.pa ? ` <small>(${x.pa} tries)</small>` : ''}</td><td><b>${fmt(sumOf(x.d, x.p))}</b></td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">No skills runs this season.</p>'}
@@ -1362,21 +1399,28 @@ function teamMatches(num) {
     `<details class="sub" id="d-tallm" ${det('d-tallm', false)}><summary>All ${ms.length} matches</summary><div class="chips">${ms.map(m => `<button class="chip" data-act="mteam" data-t="${esc(num)}" data-id="${esc(m.id)}" aria-label="Show ${esc(m.label)} in ${esc(num)}’s matches">${esc(m.label)}</button>`).join('')}</div></details>`;
   return { body, sub: next ? 'Next ' + next.label + (played.length ? ' · ' + won + '–' + lost : '') : played.length ? won + '–' + lost : '' };
 }
+// The line under a team's name: the school (organisation) and where it is. The place comes with the event's team list
+// (events imported before it was added get it from the season stats until the next Update).
+function teamSub(t) {
+  const st = stDoc(), s = st && st.teams && st.teams[t.number];
+  const place = [t.city, t.region, t.country].filter(Boolean).join(', ') || (s && s.loc) || '';
+  return [esc(t.school || ''), place ? `<span class="place">${esc(place)}</span>` : ''].filter(Boolean).join(' <span aria-hidden="true">·</span> ');
+}
 function vTeam(num) {
   const head = (title, sub, act) => `<div class="sheethead"><div class="grow"><h2>${title}</h2>${sub ? `<div class="mut">${sub}</div>` : ''}</div>${act || ''}<button data-act="close">Close</button></div>`;
   const ms = matches().filter(m => m.red.includes(num) || m.blue.includes(num));
   const tm = teamMatches(num), matchesCard = fold('d-tmatches', 'Matches', tm.body, false, tm.sub);
   if (spec) { // spectators get the public side only: this event, season stats and matches. No scouting, notes or picklist.
     const t = teams().find(x => x.number === num) || { number: num, name: '', school: '' };
-    return head(`<span class="num">${esc(num)}</span> ${esc(t.name)}`, esc(t.school)) + eventCard(num) + matchesCard + seasonCard(num);
+    return head(`<span class="num">${esc(num)}</span> ${esc(t.name)}`, teamSub(t)) + eventCard(num) + matchesCard + seasonCard(num);
   }
-  if (num === US) return head(`<span class="num">${esc(num)}</span> ${esc(tName(num) || 'Us')}`) + `<div class="card">That’s us. Scouting and team notes are turned off for our own team.</div>` + eventCard(num) + matchesCard + seasonCard(num);
+  if (num === US) return head(`<span class="num">${esc(num)}</span> ${esc(tName(num) || 'Us')}`, teamSub(teams().find(x => x.number === num) || { number: num })) + `<div class="card">That’s us. Scouting and team notes are turned off for our own team.</div>` + eventCard(num) + matchesCard + seasonCard(num);
   const t = teams().find(x => x.number === num) || { number: num, name: '', school: '' };
   const sc = notes('scout', num), qn = notes('team', num), rq = notes('req', num);
   const avg = f => { const v = sc.map(s => parseFloat(s[f])).filter(x => x > 0); return v.length ? (v.reduce((a, b) => a + b, 0) / v.length).toFixed(1) : '-' };
   const avgBody = `<p class="mut">From ${sc.length} ${sc.length === 1 ? 'entry' : 'entries'}. Ratings are out of 5.</p>${sc.length ? tiles([[avg('autoPts'), 'Auto points'], [avg('driver'), 'Driver skill'], [avg('speed'), 'Speed'], [avg('scoring'), 'Scoring'], [avg('scoreSpeed'), 'Scoring speed'], [(c => c === '-' ? c : c + ' s')(avg('cycleTime')), 'Cycle time'], [avg('durability'), 'Durability'], [avg('overall'), 'Overall'], [(v => v.length ? (v.reduce((a, b) => a + b, 0) / v.length).toFixed(1) : '-')(sc.map(x => suggest(x)).filter(Boolean).map(g => g.avg)), 'Suggested overall', 'average of the ratings']]) : ''}`;
   const entriesBody = `${sc.map(s => sum(s)).join('') || '<span class="mut">None yet</span>'}${qn.length ? `<h3>Older quick notes</h3>${qn.map(noteRow).join('')}` : ''}<div class="foot">${sc.length ? `<button class="d" data-act="clearscout" data-t="${num}">Clear all scouting entries</button>` : ''}${qn.length ? `<button class="d" data-act="clearnotes" data-t="${num}">Clear older quick notes</button>` : ''}</div>`;
-  return head(`<span class="num">${esc(num)}</span> ${esc(t.name)}`, esc(t.school)) + `<button class="p wide" data-act="scoutfrom" data-t="${esc(num)}">Scout this team</button>
+  return head(`<span class="num">${esc(num)}</span> ${esc(t.name)}`, teamSub(t)) + `<button class="p wide" data-act="scoutfrom" data-t="${esc(num)}">Scout this team</button>
   ${photosStrip(num)}
   ${eventCard(num)}
   ${fold('d-tavg', 'Scouting', avgBody + `<details class="sub" id="d-tentries" ${det('d-tentries', false)}><summary>Scouting entries${sc.length || qn.length ? ' (' + (sc.length + qn.length) + ')' : ''}</summary>${entriesBody}</details>`, true, sc.length ? sc.length + (sc.length === 1 ? ' entry' : ' entries') : '')}
@@ -1410,8 +1454,8 @@ let menuEl = null, menuFor = null, menuItems = [], menuAct = -1, menuPick = null
 function placeMenu() {
   if (!menuEl || !menuFor || !menuFor.isConnected) return closeMenu();
   const r = menuFor.getBoundingClientRect(), vh = innerHeight, below = vh - r.bottom - 12, above = r.top - 12, up = below < 180 && above > below;
-  const mw = Math.min(innerWidth - 16, Math.max(r.width, menuCombo ? 220 : 0));
-  menuEl.style.width = mw + 'px'; menuEl.style.left = Math.max(8, Math.min(r.left, innerWidth - mw - 8)) + 'px';
+  const small = r.width < 120, mw = Math.min(innerWidth - 16, Math.max(r.width, menuCombo || small ? 220 : 0));
+  menuEl.style.width = mw + 'px'; menuEl.style.left = Math.max(8, Math.min(small ? r.right - mw : r.left, innerWidth - mw - 8)) + 'px';
   menuEl.style.maxHeight = Math.max(120, Math.min(340, up ? above : below)) + 'px';
   if (up) { menuEl.style.top = ''; menuEl.style.bottom = (vh - r.top + 4) + 'px' } else { menuEl.style.bottom = ''; menuEl.style.top = (r.bottom + 4) + 'px' }
 }
@@ -1558,12 +1602,10 @@ document.addEventListener('click', e => {
     const n = outbox.length, unsent = n ? n + (n === 1 ? ' change hasn’t' : ' changes haven’t') + ' been sent yet and will be lost. ' : '';
     ask('Log out of this device?', unsent + 'To get back in you need the team number and the team code (' + code + '). Make sure you have the code saved before you log out.', 'Log out').then(ok => { if (!ok) return; code = ''; ls('code', ''); spec = false; ls('spec', ''); outbox = []; lsJ('outbox', []); lsJ('cache', null); for (const k of COLS) S[k] = []; lastV = -1; loaded = false; rkShown = ''; RK = null; EB.list = null; schedule(); render(); setStatus() })
   }
-  else if (a === 'ebscope') { EB.scope = b.dataset.v; ls('ebs', EB.scope); EB.msg = ''; EB.f.when = ''; clearTimeout(ebT); ebLoad(); render() }
+  else if (a === 'ebscope') { EB.scope = b.dataset.v; EB.msg = ''; EB.f.when = ''; clearTimeout(ebT); ebLoad(); render() }
   else if (a === 'ebfopen') {
-    // the panel eases open and closed (height + fade); with reduce-motion it just appears. Closing keeps its end state ('forwards') so it doesn't spring back to full height for a frame before it's removed.
-    const cur = $('.ebpanel'), go = (el, from, to, done) => { const cs = getComputedStyle(el), h = el.offsetHeight, pt = cs.paddingTop, pb = cs.paddingBottom, k = { height: h + 'px', paddingTop: pt, paddingBottom: pb, opacity: 1 }, z = { height: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0 };
-      el.style.overflow = 'hidden'; const an = el.animate(from ? [z, k] : [k, z], { duration: 260, easing: 'cubic-bezier(.2,.7,.2,1)', fill: from ? 'none' : 'forwards' }); an.onfinish = () => { el.style.overflow = ''; if (done) done() } };
-    if (EB.fo && cur && !reduced()) { EB.fo = false; go(cur, false, 0, ebPaint) }
+    const cur = $('.ebpanel'), go = growFold;
+    if (EB.fo && cur && !reduced()) { EB.fo = false; go(cur, false, ebPaint) }
     else { EB.fo = !EB.fo; ebPaint(); const el = $('.ebpanel'); if (el && !reduced()) go(el, true) }
   }
   else if (a === 'ebclr') { const k = b.dataset.k; EB.f[k] = ''; if (k === 'country') { EB.f.region = ''; EB.f.city = '' } if (k === 'region') EB.f.city = ''; ebPaint() }
@@ -1622,7 +1664,7 @@ document.addEventListener('click', e => {
     if (v('m_l') && (r.length || bl.length)) put('matches', uid(), { eventId: ev, label: v('m_l'), order: +v('m_o') || matches().length + 1, red: r, blue: bl })
   }
   else if (a === 'delmatch') { if (sure(b)) del('matches', b.dataset.id) }
-  else if (a === 'mopen') { const id = b.dataset.id; open[id] = !open[id]; justOpened = open[id] ? id : null; render() }
+  else if (a === 'mopen') { const id = b.dataset.id, mx = b.closest('.card')?.querySelector('.mx'); if (open[id] && mx && !reduced()) { b.setAttribute('aria-expanded', 'false'); b.querySelector('.chev')?.classList.remove('up'); growFold(mx, false, () => { open[id] = false; render() }); return } open[id] = !open[id]; justOpened = open[id] ? id : null; render() }
   else if (a === 'sfilter') { sf = b.dataset.v; ls('sf', sf); navAnim = 'seg'; render() }
   else if (a === 'mfilter') { mf = b.dataset.v; ls('mf', mf); navAnim = 'seg'; render() }
   else if (a === 'gorank') { tab = 'event'; ls('tab', tab); tv = 'rank'; ls('tv', tv); navAnim = 'fwd'; render(); const r = document.querySelector('#app tr.us'); if (r) setTimeout(() => { r.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'center' }); flash(r) }, 120) }
@@ -1644,7 +1686,7 @@ document.addEventListener('click', e => {
   else if (a === 'tview') { tv = b.dataset.v; ls('tv', tv); navAnim = 'seg'; render() }
   else if (a === 'bkopen') { mfPrev = mf === 'bracket' ? 'ours' : mf; mf = 'bracket'; ls('mf', mf); navAnim = 'fwd'; render() }
   else if (a === 'bkback') { mf = mfPrev || 'ours'; ls('mf', mf); navAnim = 'back'; render() }
-  else if (a === 'rkview') { rkv = b.dataset.v; ls('rkv', rkv); render() }
+  else if (a === 'rklayout') { if (menuFor === b) { closeMenu(); return } showMenu(b, RK_LAYOUTS.map(([v, l]) => ({ v, html: esc(l), sel: v === rkv })), v => { if (v === rkv) return; rkv = v; ls('rkv', rkv); render() }, false) }
   else if (a === 'rksort') { rks = b.dataset.v; ls('rks', rks); render() }
   else if (a === 'sksope') { sks = b.dataset.v; ls('sks', sks); render() }
   else if (a === 'sksort') { sko = b.dataset.v; ls('sko', sko); render() }

@@ -111,6 +111,7 @@ nav:empty{display:none}nav svg{width:22px;height:22px;fill:none;stroke:currentCo
 
 details>summary{list-style:none;cursor:pointer}details>summary::-webkit-details-marker{display:none}details>summary h2{display:inline;margin:0}
 details>summary:after{content:"›";float:right;color:var(--ink-muted);font-size:22px;line-height:1;transform:rotate(90deg);transition:transform var(--dur-2) var(--ease)}details[open]>summary:after{transform:rotate(-90deg)}details[open]>summary{margin-bottom:10px}
+details.folding{overflow:clip}details.shutting>summary:after{transform:rotate(90deg)}
 details.sub{margin:var(--s-3) 0 0;border-top:1px solid var(--hairline);padding-top:var(--s-3)}details.sub>summary{color:var(--ink-muted);font-size:14px;font-weight:600}details.sub>summary:after{font-size:18px}
 
 #toast{position:fixed;left:var(--s-4);right:var(--s-4);bottom:calc(96px + env(safe-area-inset-bottom,0px));max-width:520px;margin:0 auto;background:var(--ink);color:var(--ground);border-radius:var(--r-md);padding:var(--s-3) var(--s-4);font-size:14px;box-shadow:var(--shadow-float);z-index:10;opacity:0;transform:translateY(10px);pointer-events:none;transition:opacity .2s,transform .2s}
@@ -133,7 +134,7 @@ table.rk{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric
 .foot{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-2);justify-content:flex-end;margin-top:var(--s-3)}
 .foot .grow{flex:1}
 input.narrow{flex:0 1 110px}
-.sheethead{display:flex;align-items:flex-start;gap:var(--s-3);margin-bottom:var(--s-1)}.sheethead h2{margin:0}
+.sheethead .place{display:inline-block}.sheethead{display:flex;align-items:flex-start;gap:var(--s-3);margin-bottom:var(--s-1)}.sheethead h2{margin:0}
 .codeval{flex:1 1 120px;font:600 15px var(--mono);letter-spacing:.06em;background:var(--surface-sunken);border:1px solid var(--hairline);border-radius:var(--r-sm);padding:var(--s-2) var(--s-3);min-height:var(--control-h);display:flex;align-items:center;word-break:break-all}
 input[type=search]{-webkit-appearance:none;appearance:none}
 

@@ -79,6 +79,10 @@ async function photoCleanup(db, rec) {
 // that counts its fetches and stops with a clear message before the platform would cut it off with an opaque error.
 const FETCH_MAX = 48;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// where a team is from, as VEX Events lists it (city is the suburb or town)
+const teamPlace = (t) => { const l = t.location || {}; return { city: l.city || "", region: l.region || "", country: l.country || "" }; };
+const placeText = (p) => [p.city, p.region, p.country].filter(Boolean).join(", ");
+
 function client(env) {
   let used = 0;
   async function re(p, tries = 0) {
@@ -694,7 +698,7 @@ export async function onRequest({ request: req, env }) {
         lock = {
           t: Date.now(), season,
           roster: teams.map((t) => ({ id: t.id, number: t.number, rb: t.robot_name || "", gr: t.grade || "",
-            loc: t.location ? [t.location.city, t.location.region].filter(Boolean).join(", ") : "" })),
+            loc: placeText(teamPlace(t)) })),
         };
       } else {
         lock = await store.get(lockKey);
@@ -805,7 +809,7 @@ export async function onRequest({ request: req, env }) {
       }]];
       const teams = await x.all(`/events/${e.id}/teams`);
       for (const t of teams)
-        docs.push([`teams/${eid}_${t.number}`, { eventId: eid, number: t.number, name: t.team_name || "", school: t.organization || "" }]);
+        docs.push([`teams/${eid}_${t.number}`, { eventId: eid, number: t.number, name: t.team_name || "", school: t.organization || "", ...teamPlace(t) }]);
       const md = await matchDocs(x, eid, e.id, divs);
       try { const wc = await webcastFor(db, x, sku); if (wc) docs[0][1].webcast = wc; await store.set("_wc_" + eid, { t: Date.now() }); } catch (err) { /* the quick refresh tries again */ }
       let rd = null;
