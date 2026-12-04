@@ -148,8 +148,9 @@ function parseWebcasts(html) {
   }
   return map;
 }
-// The webcast link VEX Events lists for this event: a URL, "" when it isn't listed, or null when the list couldn't be read.
-async function webcastFor(db, x, sku) {
+// The webcasts list (refetched when stale). Every good read is also merged into "_cache/wchist", which never forgets an event,
+// so a team's streams can still be found after its events are over and have dropped off the page.
+async function webcastDoc(db, x) {
   const cache = new Store(db, "", "_cache");
   let doc = await cache.get("webcasts");
   if (!doc || Date.now() - doc.t > (doc.ok ? WEBCAST_TTL : WEBCAST_RETRY)) {
@@ -157,9 +158,16 @@ async function webcastFor(db, x, sku) {
       const map = parseWebcasts(await x.page(WEBCASTS));
       if (!Object.keys(map).length) throw new Error("no webcasts found on the page");
       doc = { t: Date.now(), ok: true, map };
+      const h = (await cache.get("wchist")) || { map: {} };
+      if (Object.entries(map).some(([k, v]) => h.map[k] !== v)) await cache.set("wchist", { t: Date.now(), map: { ...h.map, ...map } });
     } catch (err) { doc = { t: Date.now(), ok: false, map: (doc && doc.map) || {} }; } // keep the last good list, try again in a few minutes
     await cache.set("webcasts", doc);
   }
+  return doc;
+}
+// The webcast link VEX Events lists for this event: a URL, "" when it isn't listed, or null when the list couldn't be read.
+async function webcastFor(db, x, sku) {
+  const doc = await webcastDoc(db, x);
   return doc.map[sku] !== undefined ? doc.map[sku] : doc.ok ? "" : null;
 }
 
@@ -172,7 +180,7 @@ async function webcastFor(db, x, sku) {
 // its 10,000 free daily units, and the result is shared by every team in "_cache" for VOD_TTL. Vimeo isn't covered: it doesn't say
 // when a live stream started without an owner's API access, so Vimeo events keep the VEX Match Jumper link.
 const YT = "https://www.googleapis.com/youtube/v3";
-const VOD_TTL = 10 * 60000, VOD_RETRY = 5 * 60000, VOD_EVERY = 10 * 60000;
+const VOD_TTL = 10 * 60000, VOD_RETRY = 5 * 60000, VOD_EVERY = 10 * 60000, VOD_KEEP = 7 * 864e5;
 // What a YouTube link points at: one video, a channel (by id, @handle or old username), a playlist, or a custom /c/ page
 function ytLink(u) {
   let x; try { x = new URL(u); } catch (err) { return null; }
@@ -235,7 +243,8 @@ const hashStr = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h
 async function vodsFor(db, x, sku, link, start, end) {
   const cache = new Store(db, "", "_cache"), key = "vods_" + sku + "_" + hashStr(link);
   let doc = await cache.get(key);
-  if (!doc || Date.now() - doc.t > (doc.ok ? VOD_TTL : VOD_RETRY)) {
+  const over = end && Date.now() - Date.parse(end) > 3 * 864e5; // a finished event's videos don't change: keep them for a week
+  if (!doc || Date.now() - doc.t > (doc.ok ? (over ? VOD_KEEP : VOD_TTL) : VOD_RETRY)) {
     try { doc = { t: Date.now(), ok: true, list: await ytVods(x, link, start, end) }; }
     catch (err) { doc = { t: Date.now(), ok: false, list: (doc && doc.list) || null, err: String(err.message || err).slice(0, 200) }; }
     await cache.set(key, doc);
@@ -247,6 +256,7 @@ async function vodsFor(db, x, sku, link, start, end) {
 // either alliance has points (a match that hasn't started yet reads 0-0).
 const done = (m) => !!m.scored || (!!m.started && (m.alliances || []).some((a) => a.score > 0));
 
+const mLabel = (m) => { const r = m.round, n = m.matchnum; return r === 1 || r === 2 ? PRE[r] + n : r === 5 ? "F" + n : (PRE[r] || "M") + m.instance + "-" + n; };
 // One request per division for matches (a division's matches fit in one page of 250).
 async function matchDocs(x, eid, reid, divs) {
   const docs = [];
@@ -255,8 +265,7 @@ async function matchDocs(x, eid, reid, divs) {
     for (const m of ms) {
       const al = (c) => (m.alliances || []).find((a) => a.color === c);
       const tm = (a) => ((a && a.teams) || []).map((t) => t.team && (t.team.name || t.team.code)).filter(Boolean);
-      const r = m.round, n = m.matchnum;
-      const label = r === 1 || r === 2 ? PRE[r] + n : r === 5 ? "F" + n : (PRE[r] || "M") + m.instance + "-" + n;
+      const r = m.round, n = m.matchnum, label = mLabel(m);
       docs.push([`matches/${eid}_${d}_${r}_${m.instance}_${n}`, {
         eventId: eid, mid: m.id || null, label, round: r, inst: m.instance || 0, n, order: (BASE[r] ?? 9000) + (m.instance || 0) * 100 + n, // mid = the match's VEX Events id (VEX Match Jumper links use it), inst = the bracket slot in an elimination round (QF #2), n = which match of that series
         red: tm(al("red")), blue: tm(al("blue")),
@@ -444,6 +453,70 @@ async function browseEvents(x, scope, rec) {
   EV_CACHE.set(key, { t: Date.now(), list });
   if (EV_CACHE.size > 40) EV_CACHE.delete(EV_CACHE.keys().next().value);
   return list;
+}
+
+// ---------- one team's streams, across its events ----------
+// Type a team number and Recon lists every event the team entered this season with that event's stream, and the team's matches in
+// it to jump to (VEX Match Jumper's team search does the same, one event at a time). Two kinds of call keep each one small and kind
+// to VEX Events' rate limit: the first lists the events (2 requests, shared by everyone for TSE_TTL), then the phone asks for one
+// event at a time (1 request for the team's matches there, plus the YouTube look-up, which is the same shared one match jumping uses).
+// Where a stream link comes from: the VEX Events Webcasts page, its history (events drop off the page once they end), the
+// VEX Events link any Recon copy of the event already has, or (wins, as on the Event home) a link the asking team pasted itself.
+const TSE_TTL = 30 * 60000, TSM_LIVE = 90000, TSM_DONE = 7 * 864e5;
+const seasonFrom = () => { const d = new Date(), yr = d.getUTCMonth() >= 4 ? d.getUTCFullYear() : d.getUTCFullYear() - 1; return yr + "-05-01"; };
+const qs = (n, from = 1) => Array.from({ length: n }, (_, i) => "?" + (i + from)).join(",");
+async function teamEvents(db, x, number, force) {
+  const cache = new Store(db, "", "_cache"), key = "tse_" + number;
+  let doc = await cache.get(key);
+  if (doc && !force && Date.now() - doc.t < TSE_TTL && doc.from === seasonFrom()) return doc;
+  const j = await x.re("/teams?number%5B%5D=" + encodeURIComponent(number));
+  const list = (j.data || []).filter((t) => tid(t.number) === number);
+  const t = list.find((y) => y.program && y.program.code === "V5RC") || list[0];
+  if (!t) return null;
+  const evs = (await x.all(`/events?team%5B%5D=${t.id}&start=${seasonFrom()}`)).filter((e) => e.sku && !notV5(e));
+  const events = evs.map((e) => ({ sku: e.sku, reid: e.id, name: e.name, start: e.start, end: e.end, link: "" })).sort((a, b) => Date.parse(b.start) - Date.parse(a.start));
+  if (events.length) {
+    let now = {}; try { now = (await webcastDoc(db, x)).map; } catch (err) { /* the history still answers */ }
+    const hist = ((await cache.get("wchist")) || {}).map || {};
+    for (const e of events) e.link = webUrl(now[e.sku] || hist[e.sku] || "");
+    const left = events.filter((e) => !e.link);
+    if (left.length) { // events that ended before the history was kept: a Recon copy may still have the link VEX Events gave it
+      const { results } = await db.prepare(`SELECT id, json_extract(json, '$.webcast') AS w FROM docs WHERE id IN (${qs(left.length)}) AND collection LIKE '%/events' AND json_extract(json, '$.webcast') != ''`).bind(...left.map((e) => e.sku.toLowerCase())).all();
+      const got = {};
+      for (const r of results) { const u = webUrl(r.w); if (u) got[r.id.toUpperCase()] = u; }
+      for (const e of left) if (got[e.sku]) e.link = got[e.sku];
+      if (Object.keys(got).length) await cache.set("wchist", { t: Date.now(), map: { ...got, ...hist } }); // so it's never looked up again
+    }
+  }
+  doc = { t: Date.now(), from: seasonFrom(), team: { number, id: t.id, name: t.team_name || "", org: t.organization || "" }, events };
+  await cache.set(key, doc);
+  return doc;
+}
+// Links the asking team pasted for any of these events (More → Livestream)
+async function ownStreams(db, rec, skus) {
+  if (!rec || !rec.store || !skus.length) return {};
+  const { results } = await db.prepare(`SELECT id, json_extract(json, '$.stream') AS s FROM docs WHERE collection = ?1 AND id IN (${qs(skus.length, 2)})`).bind(rec.store + "/events", ...skus.map((s) => s.toLowerCase())).all();
+  const out = {}; for (const r of results) { const u = webUrl(r.s); if (u) out[r.id.toUpperCase()] = u; }
+  return out;
+}
+// The team's matches at one event (one request), shared for a week once the event is over and for TSM_LIVE while it's on
+async function teamEventMatches(db, x, team, ev) {
+  const cache = new Store(db, "", "_cache"), key = "tsm_" + ev.sku + "_" + team.number;
+  const over = Date.now() - Date.parse(ev.end || ev.start) > 2 * 864e5;
+  let doc = await cache.get(key);
+  if (!doc || Date.now() - doc.t > (over ? TSM_DONE : TSM_LIVE)) {
+    const ms = await x.all(`/teams/${team.id}/matches?event%5B%5D=${ev.reid}`);
+    const list = ms.map((m) => {
+      const al = (c) => (m.alliances || []).find((a) => a.color === c);
+      const tm = (a) => ((a && a.teams) || []).map((t) => t.team && (t.team.name || t.team.code)).filter(Boolean);
+      const r = m.round, n = m.matchnum, dv = (m.division && m.division.id) || 1;
+      return { mid: m.id || null, label: mLabel(m), order: dv * 1e5 + (BASE[r] ?? 9000) + (m.instance || 0) * 100 + n, red: tm(al("red")), blue: tm(al("blue")),
+        sched: m.scheduled || null, ran: m.started || null, rs: done(m) && al("red") ? al("red").score : null, bs: done(m) && al("blue") ? al("blue").score : null };
+    }).sort((a, b) => (Date.parse(a.ran || a.sched || "") || 9e15) - (Date.parse(b.ran || b.sched || "") || 9e15) || a.order - b.order);
+    doc = { t: Date.now(), list };
+    await cache.set(key, doc);
+  }
+  return doc.list;
 }
 
 // ---------- season stats (skills, season record, awards) ----------
@@ -681,7 +754,7 @@ export async function onRequest(ctx) {
   const { rec, reg, store } = a;
   // _v changes on every write (so teammates re-download); _pv only when something a spectator can see changed (not notes or settings)
   const bump = async (publicToo = true) => { const v = { v: Date.now() }; await store.set("_v", v); if (publicToo) await store.set("_pv", v); };
-  if (spec && !["/login", "/version", "/state", "/import"].includes(path)) return json({ error: "Spectators can only look" }, 403);
+  if (spec && !["/login", "/version", "/state", "/import", "/streams"].includes(path)) return json({ error: "Spectators can only look" }, 403);
 
   try {
     if (path === "/login") return json({ ok: true, team: pub(rec), spectator: spec });
@@ -743,6 +816,28 @@ export async function onRequest(ctx) {
     }
 
     const body = req.method === "POST" ? await req.json() : {};
+
+    if (path === "/streams") { // one team's streams across its events: { team } lists the events, { team, sku } gives one event's matches
+      const number = tid(body.team);
+      if (!TEAM_NUM.test(number)) return json({ error: "That doesn't look like a VEX team number (e.g. 52111A)" }, 400);
+      try {
+        const doc = await teamEvents(db, x, number, !!body.force && !body.sku);
+        if (!doc) return json({ error: "No VEX team " + number + " on VEX Events." }, 404);
+        const own = spec ? {} : await ownStreams(db, rec, doc.events.map((e) => e.sku));
+        const linkOf = (e) => own[e.sku] || e.link || "";
+        if (!body.sku) return json({ ok: true, team: { number, name: doc.team.name, org: doc.team.org }, yt: x.hasYt,
+          events: doc.events.map((e) => ({ sku: e.sku, name: e.name, start: e.start, end: e.end, link: linkOf(e), own: !!own[e.sku] })) });
+        const ev = doc.events.find((e) => e.sku === String(body.sku).toUpperCase());
+        if (!ev) return json({ error: "Team " + number + " isn't listed at that event." }, 404);
+        const list = await teamEventMatches(db, x, doc.team, ev), link = linkOf(ev);
+        let vods = null;
+        if (x.hasYt && ytLink(link) && list.some((m) => m.ran)) vods = await vodsFor(db, x, ev.sku, link, ev.start, ev.end);
+        return json({ ok: true, sku: ev.sku, link, matches: list, vods: vods || [], ytok: vods !== null });
+      } catch (err) {
+        if (x.limited()) return json({ ok: true, wait: x.limited() }); // VEX Events asked us to slow down: the phone waits and asks again
+        throw err;
+      }
+    }
 
     if (path === "/doc") {
       const { col, id, data, mode } = body;

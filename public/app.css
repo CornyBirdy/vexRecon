@@ -367,3 +367,16 @@ button.wrow.on{box-shadow:inset 0 0 0 2px var(--accent)}button.wrow.on .num{colo
 nav button{position:relative}
 .nbadge{position:absolute;top:2px;left:calc(50% + 6px);min-width:18px;height:18px;padding:0 5px;border-radius:var(--r-pill);background:var(--accent);color:var(--on-accent);font:700 11px/18px var(--font);text-align:center}
 .nbadge.asap{background:var(--danger);color:var(--ground)}
+/* Team streams sheet */
+.tsfind{padding:var(--s-3)}.tsfind .row{flex-wrap:nowrap}.tsfind input{flex:1;min-width:0}
+.tshead{margin:var(--s-3) 2px var(--s-2);font-size:15px}.tshead .num{font-size:17px}
+.tsev>summary{align-items:flex-start}.tsev>summary h2{display:block;font-size:16px;line-height:1.3}.tsev>summary .fsub{white-space:nowrap;padding-top:2px}
+.tsmeta{font-size:13px;margin-top:2px}
+.wrow.off{display:flex;align-items:center;gap:var(--s-3);min-height:52px;padding:var(--s-2) var(--s-3);border-radius:var(--r-md);background:var(--surface-sunken)}
+.wrow.off .num{font-size:17px;min-width:64px;margin:0;color:var(--ink-muted)}
+.tsnone{cursor:default}.tsnone button{flex:0 0 auto}
+.tsmsg{margin:var(--s-2) 2px}
+.wplay[hidden]{display:none}
+.tsev>summary h2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.tsev .wrow{gap:var(--s-2);padding-left:10px;padding-right:10px}.tsev .wrow .num{min-width:40px;font-size:16px}.tsev .wts{min-width:44px}
+button.pb{display:inline-flex;align-items:center;gap:6px}button.pb svg{width:15px;height:15px;fill:currentColor;stroke:none;flex:none}
