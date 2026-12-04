@@ -1,6 +1,7 @@
 // Recon API: a Cloudflare Pages Function that answers everything under /api/*.
 // Data lives in one D1 table, docs(collection, id, json) (see schema.sql). Bindings: DB (D1), ROBOTEVENTS_KEY,
-// TEAM_CODE, ADMIN_CODE, LEGACY_TEAM, LEGACY_TEAM_NAME, YOUTUBE_KEY (optional: match jumping in YouTube streams).
+// TEAM_CODE, ADMIN_CODE, LEGACY_TEAM, LEGACY_TEAM_NAME, YOUTUBE_KEY (optional: match jumping in YouTube streams),
+// VAPID_PUBLIC_KEY + VAPID_PRIVATE_KEY (optional: push notifications), VAPID_SUBJECT (optional).
 
 const COLS = ["events", "teams", "matches", "notes", "config", "rankings", "stats"];
 const IDOK = /^[A-Za-z0-9_.\-]{1,200}$/;
@@ -499,8 +500,112 @@ async function teamStats(x, t, season, reid) {
   return summarize({ ...t, reid }, sk, rk, aw);
 }
 
+// ---------- notifications (Web Push) ----------
+// Phones that turn notifications on send their push subscription here; it is kept in the team's own "<store>/push" collection
+// (not in COLS, so it never rides along with /state), tagged with the scout name the phone uses. Recon sends a push when someone
+// is given a scouting job (or a team is pushed as ASAP), and a heads-up a few minutes before an assigned team plays. Pushes are
+// encrypted for the phone (RFC 8291, aes128gcm) and signed with the server's VAPID key (RFC 8292), all with Web Crypto, so there is
+// nothing to install. Needs VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY (see README); without them push is simply off and phones fall
+// back to in-app alerts. Pages Functions have no timer, so the match heads-up rides on the quick refresh the open phones already make.
+const PUSH_MAX_SUBS = 80, PUSH_PER_CALL = 20, REMIND_MIN = 12;
+const b64u = (buf) => { let s = ""; for (const c of new Uint8Array(buf)) s += String.fromCharCode(c); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const unb64u = (s) => Uint8Array.from(atob(String(s).replace(/-/g, "+").replace(/_/g, "/") + "===".slice((String(s).length + 3) % 4)), (c) => c.charCodeAt(0));
+const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
+const pushReady = (env) => !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY);
+let VAPID = null; // { pub, key } imported once per server instance
+async function vapidKey(env) {
+  if (VAPID && VAPID.pub === env.VAPID_PUBLIC_KEY) return VAPID.key;
+  const p = unb64u(env.VAPID_PUBLIC_KEY);
+  const key = await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", x: b64u(p.slice(1, 33)), y: b64u(p.slice(33, 65)), d: env.VAPID_PRIVATE_KEY, ext: true }, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  VAPID = { pub: env.VAPID_PUBLIC_KEY, key };
+  return key;
+}
+async function vapidAuth(env, endpoint) {
+  const h = b64u(enc.encode(JSON.stringify({ typ: "JWT", alg: "ES256" })));
+  const c = b64u(enc.encode(JSON.stringify({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: env.VAPID_SUBJECT || "https://vexrecon.pages.dev" })));
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, await vapidKey(env), enc.encode(h + "." + c));
+  return "vapid t=" + h + "." + c + "." + b64u(sig) + ", k=" + env.VAPID_PUBLIC_KEY;
+}
+async function hkdf(salt, ikm, info, len) {
+  const k = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info }, k, len * 8));
+}
+async function pushBody(keys, text) { // RFC 8291: one aes128gcm record for the subscription's keys
+  const ua = unb64u(keys.p256dh), auth = unb64u(keys.auth);
+  const eph = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const asPub = new Uint8Array(await crypto.subtle.exportKey("raw", eph.publicKey));
+  const uaKey = await crypto.subtle.importKey("raw", ua, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: uaKey }, eph.privateKey, 256));
+  const ikm = await hkdf(auth, shared, cat(enc.encode("WebPush: info\0"), ua, asPub), 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(salt, ikm, enc.encode("Content-Encoding: aes128gcm\0"), 16), nonce = await hkdf(salt, ikm, enc.encode("Content-Encoding: nonce\0"), 12);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["encrypt"]), cat(enc.encode(text), new Uint8Array([2]))));
+  const head = new Uint8Array(21); head.set(salt); new DataView(head.buffer).setUint32(16, 4096); head[20] = 65;
+  return cat(head, asPub, ct);
+}
+// Send one notification ({ title, body, tag, url }) to one subscription. Returns the push service's status code.
+async function pushOne(env, sub, msg, ttl = 3600) {
+  const r = await fetch(sub.endpoint, { method: "POST", body: await pushBody(sub.keys, JSON.stringify(msg)), headers: {
+    Authorization: await vapidAuth(env, sub.endpoint), "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream", TTL: String(ttl), Urgency: "high" } });
+  return r.status;
+}
+const pushSubs = async (db, rec) => (await db.prepare("SELECT id, json FROM docs WHERE collection = ?1").bind(rec.store + "/push").all()).results.map((r) => ({ id: r.id, ...JSON.parse(r.json) }));
+// Send to the team's phones that `pick` chooses; forgets subscriptions the push service says are gone. Returns how many went out.
+async function pushTo(env, db, rec, pick, msg, max = PUSH_PER_CALL) {
+  if (!pushReady(env) || max < 1) return 0;
+  const subs = (await pushSubs(db, rec)).filter((s) => s.on !== false && pick(s)).slice(0, max);
+  let n = 0;
+  await Promise.all(subs.map(async (s) => {
+    try {
+      const st = await pushOne(env, s, msg);
+      if (st === 404 || st === 410) await db.prepare("DELETE FROM docs WHERE collection = ?1 AND id = ?2").bind(rec.store + "/push", s.id).run();
+      else if (st < 300) n++;
+    } catch (err) { /* one phone failing never stops the rest */ }
+  }));
+  return n;
+}
+// A scouting job ("assign" note) was saved: tell the scout it's for, or everyone else when it's for anyone. Only for a new job
+// (each assign gets a new ts), never for edits such as marking it done.
+async function pushJob(env, db, rec, prev, a) {
+  if (!pushReady(env) || a.doneAt || (prev && prev.ts === a.ts) || (a.to && a.to === a.by)) return;
+  const team = String(a.ref || ""), nm = a.refName ? " (" + String(a.refName).slice(0, 40) + ")" : "", note = String(a.note || "").slice(0, 120);
+  await pushTo(env, db, rec, (s) => (a.to ? s.name === a.to : s.name !== a.by), {
+    title: a.asap ? "Scout " + team + " ASAP" : "Scout " + team,
+    body: (a.by || "Someone") + (a.to ? " asked you" : " asked the team") + " to scout " + team + nm + (note ? ": “" + note + "”" : "."),
+    tag: "job-" + a.eventId + "-" + team, url: "/?tab=scout",
+  });
+}
+// On the quick refresh: a heads-up to each scout whose assigned team plays within REMIND_MIN minutes (once per job and match).
+async function remindSoon(env, db, rec, store, eid, ms, budget) {
+  if (!pushReady(env) || budget < 1) return;
+  const rk = "_rem_" + eid, st = (await store.get(rk)) || { t: 0, sent: [] };
+  if (Date.now() - st.t < 60000) return;
+  st.t = Date.now();
+  const { results } = await db.prepare("SELECT id, json_extract(json, '$.kind') AS k, json_extract(json, '$.ref') AS ref, json_extract(json, '$.by') AS by_, json_extract(json, '$.to') AS to_, json_extract(json, '$.ts') AS ts, json_extract(json, '$.ut') AS ut, json_extract(json, '$.doneAt') AS d FROM docs WHERE collection = ?1 AND json_extract(json, '$.eventId') = ?2 AND json_extract(json, '$.kind') IN ('assign', 'scout')").bind(rec.store + "/notes", eid).all();
+  const scouts = results.filter((r) => r.k === "scout"), now = Date.now();
+  const open = results.filter((r) => r.k === "assign" && r.to_ && !r.d && !scouts.some((s) => s.ref === r.ref && s.by_ === r.to_ && (s.ut || s.ts) >= r.ts));
+  for (const a of open) {
+    if (budget < 1) break;
+    const next = ms.map((x) => x[1]).filter((m) => (m.red.includes(a.ref) || m.blue.includes(a.ref)) && m.rs == null && !m.ran && m.sched)
+      .map((m) => ({ m, dt: Date.parse(m.sched) - now })).filter((x) => x.dt <= REMIND_MIN * 60000 && x.dt > -5 * 60000).sort((p, q) => p.dt - q.dt)[0];
+    if (!next) continue;
+    const key = a.id + "|" + next.m.label;
+    if (st.sent.includes(key)) continue;
+    st.sent = [...st.sent.slice(-199), key];
+    const mins = Math.max(0, Math.round(next.dt / 60000)), f = String(next.m.field || "");
+    budget -= await pushTo(env, db, rec, (s) => s.name === a.to_ && s.rem !== false, {
+      title: a.ref + " plays soon",
+      body: next.m.label + (f ? (/^\d+$/.test(f) ? " on Field " + f : " on " + f) : "") + (mins ? ", in about " + mins + " min." : ", starting now.") + " You’re scouting them" + (a.by_ && a.by_ !== a.to_ ? " for " + a.by_ : "") + ".",
+      tag: "rem-" + a.ref + "-" + next.m.label, url: "/?tab=scout",
+    }, budget);
+  }
+  await store.set(rk, st);
+}
+
 // ---------- the API ----------
-export async function onRequest({ request: req, env }) {
+export async function onRequest(ctx) {
+  const { request: req, env } = ctx;
+  const later = (p) => { const q = p.catch(() => {}); if (ctx.waitUntil) ctx.waitUntil(q); else return q; }; // work that can finish after the answer is sent (pushes)
   const path = new URL(req.url).pathname.replace(/^\/api/, "");
   const db = env.DB;
   if (!db) return json({ error: "The D1 database isn't connected. Add a D1 binding named DB to the Pages project." }, 500);
@@ -630,6 +735,8 @@ export async function onRequest({ request: req, env }) {
       const { col, id, data, mode } = body;
       if (!COLS.includes(col) || !IDOK.test(id || "")) return json({ error: "Bad request" }, 400);
       const key = col + "/" + id;
+      const job = col === "notes" && mode !== "delete" && mode !== "update" && data && data.kind === "assign"; // a scouting job: may notify
+      const prev = job ? await store.get(key) : null;
       if (mode === "delete") await store.delete(key);
       else {
         if (JSON.stringify(data || {}).length > 100000) return json({ error: "Too big" }, 400);
@@ -639,7 +746,32 @@ export async function onRequest({ request: req, env }) {
         } else await store.set(key, data || {});
       }
       await bump(col !== "notes" && col !== "config");
+      if (job) await later(pushJob(env, db, rec, prev, data));
       return json({ ok: true });
+    }
+
+    // Notifications: GET says whether push is set up (and the key phones subscribe with); POST saves this phone's subscription
+    // with the scout name it uses ({ sub, name, rem }), removes it ({ endpoint, off: true }) or sends it a test ({ endpoint, test: true }).
+    if (path === "/push") {
+      if (req.method !== "POST") return json({ ok: true, key: pushReady(env) ? env.VAPID_PUBLIC_KEY : "" });
+      const ep = String((body.sub && body.sub.endpoint) || body.endpoint || "");
+      if (!/^https:\/\/[^\s]{10,800}$/.test(ep)) return json({ error: "Bad request" }, 400);
+      const id = b64u(await crypto.subtle.digest("SHA-256", enc.encode(ep))).slice(0, 32).replace(/[^A-Za-z0-9_-]/g, "x"), col = rec.store + "/push";
+      if (body.off) { await store.delete("push/" + id); return json({ ok: true }); }
+      if (body.test) {
+        const s = await store.get("push/" + id);
+        if (!s) return json({ error: "This phone isn’t signed up for notifications. Turn them off and on again." }, 404);
+        if (!pushReady(env)) return json({ error: "Push isn’t set up on the server." }, 503);
+        const st = await pushOne(env, s, { title: "Recon notifications work", body: "You’ll get scouting jobs, ASAP requests and match heads-ups here.", tag: "test", url: "/?tab=scout" });
+        if (st === 404 || st === 410) { await store.delete("push/" + id); return json({ error: "Your phone dropped this subscription. Turn notifications off and on again." }, 410); }
+        return st < 300 ? json({ ok: true }) : json({ error: "The push service said " + st }, 502);
+      }
+      const k = body.sub && body.sub.keys;
+      if (!k || !/^[A-Za-z0-9_-]{80,100}$/.test(k.p256dh || "") || !/^[A-Za-z0-9_-]{16,30}$/.test(k.auth || "")) return json({ error: "Bad request" }, 400);
+      const n = await db.prepare("SELECT COUNT(*) AS n FROM docs WHERE collection = ?1 AND id != ?2").bind(col, id).first("n");
+      if (n >= PUSH_MAX_SUBS) await db.prepare("DELETE FROM docs WHERE collection = ?1 AND id IN (SELECT id FROM docs WHERE collection = ?1 ORDER BY json_extract(json, '$.t') LIMIT ?2)").bind(col, n - PUSH_MAX_SUBS + 1).run();
+      await store.set("push/" + id, { endpoint: ep, keys: { p256dh: k.p256dh, auth: k.auth }, name: String(body.name || "").slice(0, 30), rem: body.rem !== false, on: true, t: Date.now() });
+      return json({ ok: true, push: pushReady(env) });
     }
 
     // Robot photos: /photos lists a team's photos at an event, /photo adds or deletes one. Never part of /state.
@@ -675,7 +807,7 @@ export async function onRequest({ request: req, env }) {
       const res = await db.batch([
         store.drop("events/" + eid),
         ...["teams", "matches", "notes", "rankings", "stats", "photos"].map((c) => del.bind(rec.store + "/" + c, eid)),
-        ...["_mh_", "_imp_", "_rk_", "_stl_", "_wc_"].map((p) => store.drop(p + eid)),
+        ...["_mh_", "_imp_", "_rk_", "_stl_", "_wc_", "_rem_", "_vd_"].map((p) => store.drop(p + eid)),
       ]);
       const deleted = res.slice(0, 7).reduce((n, r) => n + ((r.meta && r.meta.changes) || 0), 0);
       await bump();
@@ -799,6 +931,7 @@ export async function onRequest({ request: req, env }) {
           }
         }
         if (changed || rkChanged || wcChanged || vdChanged) await bump();
+        if (pushReady(env)) { try { await later(remindSoon(env, db, rec, store, eid, docs, Math.min(10, x.left()))); } catch (err) { /* reminders never break the refresh */ } }
         return json({ ok: true, changed: changed || rkChanged || wcChanged || vdChanged, eventId: eid });
       }
 

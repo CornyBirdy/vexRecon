@@ -147,6 +147,33 @@ const scoutedBy = t => { const m = new Map(); notes('scout', t).forEach(n => { c
 const claimOf = t => { const c = notes('claim', t)[0]; if (!c || Date.now() - c.ts > CLAIM_MS || notes('scout', t).some(n => n.by === c.by)) return null; return c };
 const claimId = t => 'c_' + ev + '_' + t;
 const myScouts = t => { const b = scoutBase(t, name); return S.notes.filter(n => n.kind === 'scout' && (n.id === b || n.id.startsWith(b + '_'))) };
+// Scouting jobs: anyone can ask a teammate (or anyone on the team) to scout a team, and can mark it ASAP. Each is an "assign" note,
+// one per team per scout. A job is done once its scout saves a scouting entry for that team after it was given (`ut` is when an
+// entry was last saved), or when they tap Done. Asking again makes a fresh job (new ts), which also notifies again.
+const jobId = (t, to) => 'a_' + ev + '_' + t + '_' + (slug(to) || 'any');
+const jobDone = a => !!a.doneAt || notes('scout', a.ref).some(n => (!a.to || n.by === a.to) && (n.ut || n.ts) >= a.ts);
+const jobs = () => notes('assign').filter(a => a.ref !== US && !jobDone(a));
+const myJobs = () => name ? jobs().filter(a => a.to === name || (!a.to && a.asap && a.by !== name)) : []; // what the Scout tab's badge counts
+const nextMatchOf = t => matches().find(m => !scored(m) && (m.red.includes(t) || m.blue.includes(t)));
+// This scout's recommended order: ASAP jobs first, then the teams in our upcoming matches (soonest match first; within a match our
+// partner before the opposition), then any other jobs for this scout or for anyone. A team in our matches is left out once someone
+// has scouted it, or while another scout has it as a job or has dibs, unless this scout was asked to do it.
+function scoutQueue() {
+  const open = jobs(), mine = open.filter(a => a.to === name || !a.to), taken = new Set(open.filter(a => a.to && a.to !== name).map(a => a.ref));
+  const jobFor = t => mine.filter(a => a.ref === t).sort((x, y) => (!!y.asap - !!x.asap) || (x.to ? -1 : 1) - (y.to ? -1 : 1) || x.ts - y.ts)[0];
+  const out = [], seen = new Set(), add = (t, o) => { if (!t || t === US || seen.has(t)) return; seen.add(t); out.push({ t, ...o }) };
+  mine.filter(a => a.asap).sort((x, y) => x.ts - y.ts).forEach(a => add(a.ref, { why: 'asap', a: jobFor(a.ref), m: nextMatchOf(a.ref) }));
+  for (const m of matches().filter(m => side(m) && !scored(m))) {
+    const us = side(m), them = us === 'red' ? 'blue' : 'red';
+    for (const [n, rel] of [...m[us].map(n => [n, 'ally']), ...m[them].map(n => [n, 'opp'])]) {
+      const a = jobFor(n), cl = claimOf(n);
+      if (!a && (scoutedBy(n).length || taken.has(n) || (cl && cl.by !== name))) continue;
+      add(n, { why: rel, a, m });
+    }
+  }
+  mine.filter(a => !a.asap).sort((x, y) => (x.to ? 0 : 1) - (y.to ? 0 : 1) || x.ts - y.ts).forEach(a => add(a.ref, { why: 'job', a: jobFor(a.ref), m: nextMatchOf(a.ref) }));
+  return out;
+}
 
 // ---------- sync ----------
 const NOTE_MS = 10000, RE_MS = 15000; // how often to check for teammates' changes / VEX Events (milliseconds)
@@ -274,7 +301,8 @@ async function pull() {
     lastV = seq === editSeq ? d.v : -1; // something changed while downloading: fetch again next poll
     online = true; loaded = true; lastSync = Date.now();
     if (!ev && S.events.length) ev = S.events[0].id;
-    cacheState(); setStatus(); render();
+    cacheState(); setStatus(); render(); checkAlerts();
+    if (!pushAsked && !spec) pushKeyGet().then(() => pushSync()).then(() => { if (tab === 'event' && tv === 'more') render() });
   } catch (e) { if (e instanceof NetErr) { online = false; setStatus() } }
 }
 
@@ -283,7 +311,7 @@ async function poll() {
   try {
     if (outbox.length) await flush(); else if (pq.length) phFlush();
     const d = await api('/version'); online = true;
-    if (d.v !== lastV) await pull(); else { lastSync = Date.now(); setStatus() }
+    if (d.v !== lastV) await pull(); else { lastSync = Date.now(); setStatus(); checkAlerts() }
   } catch (e) { if (e instanceof NetErr) { online = false; setStatus() } }
   finally { polling = false }
 }
@@ -322,6 +350,110 @@ function setStatus() {
 }
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 5000) }
+
+// ---------- notifications ----------
+// Two layers. In the app: a new job for you shows a toast, the Scout tab gets a badge and the Event home a card, and a few minutes
+// before a team in your order plays you get a heads-up. Push (Web Push through the service worker): the server sends jobs, ASAP
+// requests and heads-ups for assigned teams even when Recon is closed. Push needs the server's VAPID keys and, on iPhone, Recon
+// installed to the Home Screen; without them everything still works in the app. Turned on per device in Team settings.
+const NOTIF_OK = 'Notification' in window && 'serviceWorker' in navigator, PUSH_OK = NOTIF_OK && 'PushManager' in window;
+const REMIND_MS = 10 * 60e3;
+let pushKey = null, pushActive = false, pushAsked = false, pushFail = false; // the server's VAPID key ('' = push isn't set up there; null = not asked yet)
+const notifOn = () => ls('notif') === '1' && NOTIF_OK && Notification.permission === 'granted';
+const remOn = () => ls('nrem') !== '0';
+const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+const swReg = () => 'serviceWorker' in navigator ? Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(() => r(null), 3000))]).catch(() => null) : Promise.resolve(null);
+async function notify(title, body, tag) {
+  if (!notifOn()) return;
+  const o = { body, tag, icon: '/icon-192.png', data: { url: '/?tab=scout' } }, r = await swReg();
+  if (r && r.showNotification) { try { await r.showNotification(title, o); return } catch (e) {} }
+  try { new Notification(title, o) } catch (e) {}
+}
+// A toast while Recon is on screen, a system notification while it's in the background. The same tag as the server's push, so a
+// phone that gets both shows one.
+const alertMe = (title, body, tag) => { if (document.hidden) notify(title, body, tag); else toast(title + (body ? '. ' + body : '')) };
+let seenJobs = lsJ('seenJobs'), remSent = lsJ('remSent') || [];
+function checkAlerts() {
+  if (spec || !code || !name || !loaded || !ev) return;
+  const mine = jobs().filter(a => a.by !== name && (a.to === name || !a.to)), k = a => a.id + ':' + a.ts;
+  if (!Array.isArray(seenJobs)) { seenJobs = mine.map(k); lsJ('seenJobs', seenJobs) } // first run on this phone: nothing is "new"
+  else {
+    const fresh = mine.filter(a => !seenJobs.includes(k(a)));
+    if (fresh.length) {
+      const a = fresh.sort((x, y) => !!y.asap - !!x.asap)[0];
+      alertMe(a.asap ? 'Scout ' + a.ref + ' ASAP' : 'Scout ' + a.ref, (a.by || 'Someone') + (a.to ? ' asked you' : ' asked the team') + (fresh.length > 1 ? ' (and ' + (fresh.length - 1) + ' more)' : '') + (a.note ? ': “' + a.note + '”' : ''), 'job-' + a.eventId + '-' + a.ref);
+      seenJobs = [...seenJobs, ...fresh.map(k)].slice(-300); lsJ('seenJobs', seenJobs);
+    }
+  }
+  if (!remOn()) return;
+  const now = Date.now(), due = new Map(); // match -> teams in my order playing in it soon (one alert per match)
+  scoutQueue().slice(0, 8).forEach(q => {
+    const m = q.m, at = m && !m.ran && m.sched ? new Date(m.sched).getTime() : NaN, dt = at - now;
+    if (!(dt <= REMIND_MS && dt > -5 * 60e3)) return;
+    const key = ev + '|' + q.t + '|' + m.id; if (remSent.includes(key)) return;
+    remSent = [...remSent, key].slice(-200); lsJ('remSent', remSent);
+    if (!due.has(m)) due.set(m, { dt, ts: [] }); due.get(m).ts.push(q.t);
+  });
+  due.forEach(({ dt, ts }, m) => {
+    const mins = Math.max(0, Math.round(dt / 60e3)), f = String(m.field || '').trim();
+    alertMe(m.label + (f ? (/^\d+$/.test(f) ? ' on Field ' + f : ' on ' + f) : '') + (mins ? ' in about ' + mins + ' min' : ' is starting'), 'Time to scout ' + ts.join(' and '), 'rem-' + ts[0] + '-' + m.label);
+  });
+}
+async function pushKeyGet() {
+  if (pushKey !== null || pushAsked || spec || !code) return pushKey; pushAsked = true;
+  try { pushKey = (await api('/push')).key || '' } catch (e) { pushAsked = false }
+  return pushKey;
+}
+// Make sure this phone's push subscription is on the server with the current scout name (re-sent when the name changes).
+async function pushSync(force) {
+  if (!notifOn() || !PUSH_OK || spec || !code || !name) return;
+  try {
+    const key = await pushKeyGet(); if (!key) return;
+    const r = await swReg(); if (!r || !r.pushManager) return;
+    let sub = await r.pushManager.getSubscription();
+    if (sub && ls('pushKey') && ls('pushKey') !== key) { await sub.unsubscribe().catch(() => {}); sub = null } // the server's key changed
+    if (!sub) sub = await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(key) });
+    ls('pushKey', key);
+    const sig = [sub.endpoint, team, name, remOn()].join('|');
+    if (force || ls('pushSig') !== sig) { await api('/push', { sub: sub.toJSON(), name, rem: remOn() }); ls('pushSig', sig) }
+    pushActive = true; pushFail = false;
+  } catch (e) { pushActive = false; pushFail = true; if (force) toast('Phone notifications couldn’t be set up here (' + String(e.message || e).slice(0, 80) + '). You’ll still get them while Recon is open.') }
+}
+// Forget this phone's subscription (turned off, or logging out). Takes the team and code because a log-out clears them straight after.
+async function pushForget(t, c) {
+  ls('pushSig', ''); pushActive = false;
+  try {
+    const r = await swReg(), sub = r && r.pushManager && await r.pushManager.getSubscription(); if (!sub) return;
+    fetch(API + '/push', { method: 'POST', headers: { 'content-type': 'application/json', 'x-team': t, 'x-code': c }, body: JSON.stringify({ endpoint: sub.endpoint, off: true }) }).catch(() => {});
+    await sub.unsubscribe();
+  } catch (e) {}
+}
+async function notifEnable(b) {
+  if (!NOTIF_OK) return;
+  if (b) b.disabled = true;
+  const p = await Notification.requestPermission().catch(() => 'default');
+  if (p !== 'granted') { ls('notif', ''); toast(p === 'denied' ? 'Notifications are blocked for Recon. Allow them in your browser or phone settings.' : 'Notifications stay off.'); render(); return }
+  ls('notif', '1'); await pushSync(true); render();
+  toast(pushActive ? 'Notifications are on' : 'Notifications are on while Recon is open');
+}
+async function notifTest() {
+  try {
+    const r = await swReg(), sub = pushActive && r && r.pushManager && await r.pushManager.getSubscription();
+    if (sub) { await api('/push', { endpoint: sub.endpoint, test: true }); toast('Test sent. It should arrive in a few seconds.') }
+    else { await notify('Recon notifications work', 'This is what a scouting job looks like.', 'test'); toast('Test shown') }
+  } catch (e) { toast('The test didn’t go through: ' + e.message) }
+}
+const notifHTML = () => {
+  const h = '<h3>Notifications</h3>';
+  if (!NOTIF_OK) return h + '<p class="mut">This browser can’t show notifications. New scouting jobs still show on the Scout tab and the Event home.</p>';
+  if (isIOS && !standalone()) return h + '<p class="mut">On iPhone and iPad, notifications only work once Recon is installed: tap Share, then <b>Add to Home Screen</b>, open Recon from there and turn them on here.</p>';
+  if (Notification.permission === 'denied') return h + '<p class="mut">Notifications are blocked for Recon. Allow them in your browser or phone settings, then come back here.</p>';
+  if (!notifOn()) return h + `<p class="mut">Get a notification when someone asks you to scout a team, when a team is needed ASAP, and a few minutes before a team in your scouting order plays. Just for this device${name ? ' (' + esc(name) + ')' : ''}.</p><div class="foot"><span class="grow"></span><button data-act="notifon">Turn on notifications</button></div>`;
+  const how = pushKey === '' ? 'The server isn’t set up for push yet, so they only arrive while Recon is open.' : pushActive ? 'They arrive even when Recon is closed.' : pushFail ? 'This browser couldn’t sign up for push, so they only arrive while Recon is open.' : PUSH_OK ? 'Checking…' : 'This browser only shows them while Recon is open.';
+  return h + `<p class="mut">On for <b>${esc(name || 'this device')}</b>: scouting jobs for you, ASAP requests${remOn() ? ' and match heads-ups' : ''}. ${how}</p>
+  <label class="chk"><input type="checkbox" id="n_rem" ${remOn() ? 'checked' : ''}><span><b>Heads-up before a match</b><span class="mut">About 10 minutes before a team in your scouting order plays.</span></span></label>
+  <div class="foot"><span class="grow"></span><button data-act="notiftest">Send a test</button><button class="d" data-act="notifoff">Turn off</button></div>`;
+};
 
 const EYE = '<svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
 const EYE_OFF = '<svg viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6C3.9 8.4 2 12 2 12s3.5 7 10 7c1.8 0 3.4-.5 4.7-1.3M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
@@ -375,7 +507,12 @@ function useTeam(t, info) {
   team = t; teamInfo = info || {}; ls('team', t); ls('lastTeam', t); lsJ('teamInfo', teamInfo);
 }
 
+// A tap on a notification opens Recon on the Scout tab (?tab=scout on a fresh start, a message from the service worker otherwise).
+const goTab = t => { if (!signedIn() || spec || !TABS.some(x => x[0] === t)) return; flushDraft(); mTeam = null; tab = t; ls('tab', tab); if (t === 'scout') { scTeam = ''; draft = null } render(); scrollTo({ top: 0, behavior: 'instant' }) };
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'open') { goTab(new URL(e.data.url || '/', location.href).searchParams.get('tab') || 'scout'); if (signedIn()) pull() } });
 async function init() {
+  const qt = new URLSearchParams(location.search).get('tab');
+  if (qt) { if (TABS.some(x => x[0] === qt) && !spec) { tab = qt; ls('tab', tab) } history.replaceState(null, '', location.pathname) }
   // phones signed in to the original single-team app (before Recon had teams) were all Invictus 52111A
   if (code && !team) { team = '52111A'; ls('team', team); ls('lastTeam', team) }
   const c = lsJ('cache');
@@ -512,6 +649,8 @@ function render() {
   if (!nav.children.length) nav.innerHTML = tabsFor().map(t => `<button data-act="tab" data-v="${t[0]}">${t[1]}<span>${t[2]}</span></button>`).join('');
   nav.querySelectorAll('button').forEach(b => { const on = b.dataset.v === tab; b.classList.toggle('on', on); b.setAttribute('aria-current', on ? 'page' : 'false') });
   let pill = nav.querySelector('.navpill'); if (!pill) { pill = document.createElement('i'); pill.className = 'navpill'; nav.prepend(pill) }
+  const scb = nav.querySelector('[data-v="scout"]'); // the Scout tab's badge: scouting jobs for this scout
+  if (scb) { const js = spec ? [] : myJobs(); let bd = scb.querySelector('.nbadge'); if (js.length) { if (!bd) { bd = document.createElement('b'); bd.className = 'nbadge'; scb.appendChild(bd) } bd.textContent = js.length; bd.classList.toggle('asap', js.some(a => a.asap)); scb.setAttribute('aria-label', 'Scout, ' + js.length + (js.length === 1 ? ' job' : ' jobs') + ' for you') } else { if (bd) bd.remove(); scb.removeAttribute('aria-label') } }
   const onb = nav.querySelector('button.on'); if (onb) { pill.style.width = onb.offsetWidth + 'px'; pill.style.transform = `translateX(${onb.offsetLeft}px)`; pill.style.opacity = 1 }
   const key = viewKey(), same = key === lastView, before = same ? flipCapture() : null, y = scrollY, sb = segSnap();
   const keepScroll = same || navAnim === 'seg' || (segClicked && SEG_SLIDE.has(segClicked)), oldH = document.documentElement.scrollHeight;
@@ -646,6 +785,7 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
   <h3>Spectators</h3><p class="mut">${SPEC_ON ? 'Anyone who knows your team number can watch your event (matches, rankings, skills) in view-only Spectator mode. They never see your scouting notes, scout names or picklist.' : 'Spectator mode is off: nobody can watch your team without the team code.'}</p><div class="foot"><span class="grow"></span><button data-act="specset" data-v="${SPEC_ON ? 0 : 1}">${SPEC_ON ? 'Turn spectators off' : 'Allow spectators'}</button></div>
   <h3>Scouts</h3><div class="scouts">${NAMES.map(n => `<div class="srow"><span class="avatar">${esc((n[0] || '?').toUpperCase())}</span><span class="grow">${esc(n)}${n === name ? ' <span class="mut">(you)</span>' : ''}</span><button class="d" data-act="delname" data-v="${esc(n)}">Remove</button></div>`).join('') || '<p class="mut">Names show up here as people join.</p>'}</div>
   <div class="row"><input id="newscout" placeholder="Add a scout" autocomplete="off" aria-label="Add a scout"><button data-act="addscout">Add</button></div>
+  ${notifHTML()}
   ${installRow()}
   <div class="foot"><span class="grow"></span><button class="d" data-act="logout">Log out</button></div></details>`;
 // What's new, in plain words (the full history is CHANGELOG.md). Newest first; add a line here when something users will notice changes.
@@ -788,9 +928,10 @@ function vHome() {
     nx = `<div class="card next tap" data-act="gomatch" data-id="${esc(next.id)}" role="button" tabindex="0" aria-label="Open ${esc(next.label)}"><div class="nhead"><h2>Next match</h2><span class="chip warn">${esc(next.label)} · ${away <= 0 ? 'up next' : 'in ' + away + (away === 1 ? ' match' : ' matches')}</span></div>
     ${whenRow(next)}<div class="vs">${sides.map(([c, l, arr, col]) => `<div class="side ${c} ${s === col ? 'mine' : ''}"><span>${l}</span>${chips(next, arr)}</div>`).join('')}</div></div>`;
   }
+  const jh = jobsHome(), jTop = myJobs().some(a => a.asap); // ASAP jobs go above everything else
   return `<div class="home"><div class="greet"><div><p class="live ${stat.cls}">${stat.html}</p><h1>${spec ? esc(teamInfo.name || US) : esc(name || US)}${!spec && name ? ' <button class="link namechg" data-act="setname" data-v="">Change</button>' : ''}</h1></div></div>
-  <section class="panel"><div class="phead"><h2>Event overview</h2></div>${rankStat(st, me, ts)}${recStat(ours)}</section>
-  ${nx}${streamCard(e, stat)}${AGENDA_ON ? agendaCard(e) : ''}</div>`;
+  ${jTop ? jh : ''}<section class="panel"><div class="phead"><h2>Event overview</h2></div>${rankStat(st, me, ts)}${recStat(ours)}</section>
+  ${jTop ? '' : jh}${nx}${streamCard(e, stat)}${AGENDA_ON ? agendaCard(e) : ''}</div>`;
 }
 
 // Livestream card on the Event home, only when the event has a stream (listed on VEX Events or pasted by the team).
@@ -1219,6 +1360,7 @@ function vScout() {
   const doneN = all.length - left.length;
   return `<div class="homehero scouthero"><span class="hl">Teams scouted</span><div class="hbig"><span data-count="${doneN}" data-ck="done">${doneN}</span><small>of ${all.length}</small></div><div class="sbar" role="progressbar" aria-valuenow="${doneN}" aria-valuemin="0" aria-valuemax="${all.length}"><i style="width:${all.length ? Math.round(100 * doneN / all.length) : 0}%"></i></div></div>
   <div class="scouthead"><span class="mut">Scouting as <b>${esc(name)}</b> · <button class="link" data-act="setname" data-v="">Change</button></span><span class="mut">${all.length - left.length} of ${all.length} done by the team</span></div>
+  ${queueCard()}${jobsFold()}
   ${segBar([['todo', 'To scout (' + left.length + ')'], ['done', 'Scouted (' + (all.length - left.length) + ')'], ['all', 'All (' + all.length + ')']], sf, 'sfilter')}
   <p class="mut legend"><span class="mtag g">Q</span> plays with us <span class="mtag r">Q</span> plays against us</p>
   <div class="card list">${show.map(t => {
@@ -1226,11 +1368,70 @@ function vScout() {
     return `<div class="trow ${st}" data-act="startscout" data-t="${t.number}"><span class="num">${t.number}</span><div class="grow"><div>${esc(t.name)}</div>${r.a.length || r.o.length ? `<div class="rels">${r.a.map(l => `<span class="mtag g" title="With us in ${esc(l)}" aria-label="With us in ${esc(l)}">${esc(l)}</span>`).join('')}${r.o.map(l => `<span class="mtag r" title="Against us in ${esc(l)}" aria-label="Against us in ${esc(l)}">${esc(l)}</span>`).join('')}</div>` : ''}${by.length || cl ? `<div class="who mut">${by.length ? 'Scouted by ' + by.map(w => w === name ? 'you' : esc(w)).join(', ') : ''}${by.length && cl ? ' · ' : ''}${cl ? `<span class="claim">${cl.by === name ? 'You have' : esc(cl.by) + ' has'} dibs</span>` : ''}</div>` : ''}</div>${st === 'full' ? '' : cl && cl.by === name ? `<button type="button" class="dibs on" data-act="unclaim" data-t="${t.number}">Release</button>` : `<button type="button" class="dibs" data-act="claim" data-t="${t.number}">${cl ? 'Take' : 'Dibs'}</button>`}${by.length ? `<span class="tick" title="Scouted by ${esc(by.join(', '))}">✓${by.length > 1 ? ' ' + by.length : ''}</span>` : ''}<span class="chev" aria-hidden="true">›</span></div>`
   }).join('') || empty(!all.length ? 'Add teams first.' : sf === 'done' ? 'Nothing scouted yet.' : 'Your team has scouted every team. Open Scouted to edit an entry.')}</div>${activityCard()}`;
 }
+// ---------- scouting order and jobs (Scout tab) ----------
+let qAll = false;
+const jobFrom = a => a.by === name ? 'you' : esc(a.by || 'Someone');
+// One row of the order: its place, the team, why it's here (match, with or against us, ASAP, who asked) and Done for a job of mine.
+function queueRow(q, i) {
+  const a = q.a, m = q.m, at = m ? whenOf(m).split(' · ')[0] : '', rel = m ? side(m, q.t) : '';
+  const tags = (a && a.asap ? '<span class="mtag asap">ASAP</span>' : '') + (m ? `<span class="mtag ${rel === 'ally' ? 'g' : rel === 'opp' ? 'r' : 'n'}">${esc(m.label)}</span>` : '');
+  const line = m ? esc([at, rel === 'ally' ? 'with us' : rel === 'opp' ? 'against us' : 'their next match'].filter(Boolean).join(' · ')) : 'No match coming up';
+  const job = a ? (a.to ? (a.to === name ? 'Asked by ' + jobFrom(a) : '') : 'For anyone · asked by ' + jobFrom(a)) + (a.note ? ' · “' + esc(a.note) + '”' : '') : '';
+  return `<div class="trow qrow" data-act="startscout" data-t="${esc(q.t)}" data-flip="q${esc(q.t)}"><span class="qn" aria-label="Number ${i + 1}">${i + 1}</span><span class="num">${esc(q.t)}</span><div class="grow"><div>${esc(tName(q.t))}</div><div class="rels">${tags}<span class="mut qwhen">${line}</span></div>${job ? `<div class="who mut">${job}</div>` : ''}</div>${a && a.to === name ? `<button type="button" class="dibs" data-act="jobdone" data-id="${esc(a.id)}">Done</button>` : ''}<span class="chev" aria-hidden="true">›</span></div>`;
+}
+function queueCard() {
+  const q = scoutQueue(), shown = qAll ? q : q.slice(0, 5);
+  return `<div class="card queue"><div class="nhead"><h2>Your scouting order</h2><button type="button" class="sm" data-act="assign">Assign a team</button></div>
+  <p class="mut">Soonest match first. When one match has a few teams to scout, our partner comes before the opposition. ASAP requests jump to the top.</p>
+  ${q.length ? `<div class="list">${shown.map(queueRow).join('')}</div>${q.length > 5 ? `<button type="button" class="link qmore" data-act="qall">${qAll ? 'Show fewer' : 'Show all ' + q.length}</button>` : ''}` : empty('Nothing in your order right now. Teams in our upcoming matches, and teams a teammate asks you to scout, show up here.')}</div>`;
+}
+// Every open job on the team, so anyone can see who is doing what and take one back.
+function jobsFold() {
+  const js = jobs(); if (!js.length) return '';
+  const body = `<div class="list">${js.map(a => `<div class="trow jrow" data-act="startscout" data-t="${esc(a.ref)}"><span class="avatar">${esc(a.to ? (a.to[0] || '?').toUpperCase() : '∗')}</span><div class="grow"><div><b>${a.to ? (a.to === name ? 'You' : esc(a.to)) : 'Anyone'}</b> · scout <b>${esc(a.ref)}</b> ${a.asap ? '<span class="mtag asap">ASAP</span>' : ''}</div><div class="mut">Asked by ${jobFrom(a)} · ${when(a.ts)}${a.note ? ' · “' + esc(a.note) + '”' : ''}</div></div><button type="button" class="d" data-act="jobdel" data-id="${esc(a.id)}">Remove</button></div>`).join('')}</div>`;
+  const asap = js.filter(a => a.asap).length;
+  return fold('d-jobs', 'Team scouting jobs', body, false, js.length + (asap ? ' · ' + asap + ' ASAP' : ''));
+}
+// Event home: what this scout has been asked to do, so a job is seen even without notifications.
+function jobsHome() {
+  const js = myJobs(); if (!js.length || spec) return '';
+  const asap = js.filter(a => a.asap).length;
+  return `<div class="card jobs tap" data-act="gojobs" role="button" tabindex="0"><div class="nhead"><h2>Scouting for you</h2>${asap ? `<span class="mtag asap">${asap} ASAP</span>` : ''}</div>
+  <div class="list">${js.slice(0, 3).map(a => `<div class="jline"><span class="num">${esc(a.ref)}</span><span class="grow">${esc(tName(a.ref))}<span class="mut"> · ${a.to ? 'asked by ' + jobFrom(a) : 'anyone, asked by ' + jobFrom(a)}</span></span></div>`).join('')}</div>${js.length > 3 ? `<p class="mut">and ${js.length - 3} more</p>` : ''}</div>`;
+}
+// Ask someone to scout a team (or anyone on the team), optionally ASAP. Opened from the Scout tab and from a team's page.
+function assignDlg(t, asap) {
+  if ($('#dlg') || spec) return;
+  const prev = document.activeElement, d = document.createElement('div'); d.id = 'dlg';
+  d.innerHTML = `<div class="dbox" role="dialog" aria-modal="true" aria-labelledby="as_h"><h2 id="as_h">${asap ? 'Scout a team ASAP' : 'Assign a team to scout'}</h2>
+  <p class="mut">They see it at the top of their Scout tab${notifOn() || pushKey ? ' and get a notification' : ''}.</p>
+  <div class="ff"><label for="as_team">Team</label><input id="as_team" data-combo="teams" autocomplete="off" autocapitalize="characters" value="${esc(t || '')}" placeholder="Team number, e.g. 52111A"></div>
+  <div class="ff"><div class="lbl" id="l_as_to">Who scouts it</div>${dd('as_to', '', [['', 'Anyone on the team'], ...NAMES.map(n => [n, n === name ? n + ' (you)' : n])], { label: 'Who scouts it' })}</div>
+  <label class="chk"><input type="checkbox" id="as_asap" ${asap ? 'checked' : ''}><span><b>ASAP</b><span class="mut">Goes straight to the top of their scouting order.</span></span></label>
+  <div class="ff"><label for="as_note">Note <span class="mut">(optional)</span></label><input id="as_note" maxlength="120" autocomplete="off" placeholder="e.g. Watch their auto in Q12"></div>
+  <p class="mut" id="as_msg" role="status"></p>
+  <div class="foot"><button type="button" data-r="x">Cancel</button><button type="button" class="p" data-r="ok">${asap ? 'Send ASAP' : 'Assign'}</button></div></div>`;
+  const end = () => { document.removeEventListener('keydown', key, true); closeMenu(true); const fin = () => { d.remove(); if (prev && prev.isConnected) prev.focus({ preventScroll: true }); if (dirty) render() }; if (reduced()) fin(); else { d.classList.add('closing'); setTimeout(fin, 160) } };
+  const key = e => { if (e.key === 'Escape' && !menuEl) { e.preventDefault(); e.stopPropagation(); end() } };
+  const go = () => {
+    const tm = norm($('#as_team').value), to = (DDS.as_to && DDS.as_to.value) || '', hurry = $('#as_asap').checked, note = $('#as_note').value.trim().slice(0, 120);
+    if (!tm || !teams().some(x => x.number === tm)) { $('#as_msg').textContent = 'Pick a team at this event.'; return }
+    if (tm === US) { $('#as_msg').textContent = 'That’s us. Pick another team.'; return }
+    put('notes', jobId(tm, to), { eventId: ev, kind: 'assign', ref: tm, refName: tName(tm), to, by: name || 'Someone', asap: hurry, note, ts: Date.now() });
+    toast((hurry ? 'ASAP: ' : '') + (to ? (to === name ? 'You’re' : to + ' is') + ' down to scout ' + tm : 'Asked the team to scout ' + tm));
+    end();
+  };
+  d.addEventListener('click', e => { if (e.target === d) { end(); return } const b = e.target.closest('[data-r]'); if (!b) return; if (b.dataset.r === 'x') end(); else go() });
+  d.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && !menuEl) { e.preventDefault(); go() } });
+  document.addEventListener('keydown', key, true);
+  document.body.appendChild(d); (t ? $('#as_to') : $('#as_team')).focus();
+}
+
 // Who did what, newest first: scouting entries and claims from the whole team.
 function activityCard() {
-  const items = S.notes.filter(n => n.eventId === ev && (n.kind === 'scout' || (n.kind === 'claim' && claimOf(n.ref) === n))).sort((a, b) => b.ts - a.ts).slice(0, 10);
+  const items = S.notes.filter(n => n.eventId === ev && (n.kind === 'scout' || n.kind === 'assign' || (n.kind === 'claim' && claimOf(n.ref) === n))).sort((a, b) => b.ts - a.ts).slice(0, 10);
   if (!items.length) return '';
-  return `<div class="card"><h2>Team activity</h2><div class="list">${items.map(n => `<div class="trow" data-act="startscout" data-t="${esc(n.ref)}"><span class="avatar">${esc(((n.by || '?')[0] || '?').toUpperCase())}</span><div class="grow"><div><b>${esc(n.by || 'Someone')}</b> ${n.kind === 'claim' ? 'called dibs on' : 'scouted'} <b>${esc(n.ref)}</b></div><div class="mut">${n.kind === 'claim' ? 'Dibs' : n.matchLabel ? 'Match ' + esc(n.matchLabel) : 'Overall'} · ${when(n.ts)}</div></div><span class="chev" aria-hidden="true">›</span></div>`).join('')}</div></div>`;
+  return `<div class="card"><h2>Team activity</h2><div class="list">${items.map(n => `<div class="trow" data-act="startscout" data-t="${esc(n.ref)}"><span class="avatar">${esc(((n.by || '?')[0] || '?').toUpperCase())}</span><div class="grow"><div><b>${esc(n.by || 'Someone')}</b> ${n.kind === 'claim' ? 'called dibs on' : n.kind === 'assign' ? 'asked ' + (n.to ? (n.to === name ? 'you' : esc(n.to)) : 'the team') + ' to scout' : 'scouted'} <b>${esc(n.ref)}</b>${n.kind === 'assign' && n.asap ? ' <span class="mtag asap">ASAP</span>' : ''}</div><div class="mut">${n.kind === 'claim' ? 'Dibs' : n.kind === 'assign' ? (jobDone(n) ? 'Done' : 'Open') : n.matchLabel ? 'Match ' + esc(n.matchLabel) : 'Overall'} · ${when(n.ts)}</div></div><span class="chev" aria-hidden="true">›</span></div>`).join('')}</div></div>`;
 }
 function claimBar(t) {
   const by = scoutedBy(t).filter(w => w !== name), cl = claimOf(t);
@@ -1245,7 +1446,7 @@ let saveT = null;
 function saveDraft(ms = 600) { clearTimeout(saveT); saveT = setTimeout(flushDraft, ms) }
 // Write the draft now if an autosave is pending (called before leaving the form so the last edits aren't lost).
 // It's sent quietly: the form already shows what was typed, so there's nothing to re-render.
-function flushDraft() { if (saveT === null) return; clearTimeout(saveT); saveT = null; if (draft) { draft.by = name; send({ col: 'notes', id: draft.id, data: { ...draft }, mode: 'set' }, true) } }
+function flushDraft() { if (saveT === null) return; clearTimeout(saveT); saveT = null; if (draft) { draft.by = name; draft.ut = Date.now(); send({ col: 'notes', id: draft.id, data: { ...draft }, mode: 'set' }, true) } }
 // One saved scouting entry, as teammates read it: grouped, every value labelled, empty fields left out.
 const sum = n => {
   const r5 = v => v ? v + ' / 5' : '', pts = v => v ? esc(v) + ' pts' : '';
@@ -1421,6 +1622,8 @@ function vTeam(num) {
   const avgBody = `<p class="mut">From ${sc.length} ${sc.length === 1 ? 'entry' : 'entries'}. Ratings are out of 5.</p>${sc.length ? tiles([[avg('autoPts'), 'Auto points'], [avg('driver'), 'Driver skill'], [avg('speed'), 'Speed'], [avg('scoring'), 'Scoring'], [avg('scoreSpeed'), 'Scoring speed'], [(c => c === '-' ? c : c + ' s')(avg('cycleTime')), 'Cycle time'], [avg('durability'), 'Durability'], [avg('overall'), 'Overall'], [(v => v.length ? (v.reduce((a, b) => a + b, 0) / v.length).toFixed(1) : '-')(sc.map(x => suggest(x)).filter(Boolean).map(g => g.avg)), 'Suggested overall', 'average of the ratings']]) : ''}`;
   const entriesBody = `${sc.map(s => sum(s)).join('') || '<span class="mut">None yet</span>'}${qn.length ? `<h3>Older quick notes</h3>${qn.map(noteRow).join('')}` : ''}<div class="foot">${sc.length ? `<button class="d" data-act="clearscout" data-t="${num}">Clear all scouting entries</button>` : ''}${qn.length ? `<button class="d" data-act="clearnotes" data-t="${num}">Clear older quick notes</button>` : ''}</div>`;
   return head(`<span class="num">${esc(num)}</span> ${esc(t.name)}`, teamSub(t)) + `<button class="p wide" data-act="scoutfrom" data-t="${esc(num)}">Scout this team</button>
+  <div class="row tjob"><button data-act="assign" data-t="${esc(num)}">Assign to a scout</button><button data-act="asap" data-t="${esc(num)}">Scout ASAP</button></div>
+  ${(js => js.length ? `<p class="mut tjobs">${js.map(a => `${a.asap ? '<span class="mtag asap">ASAP</span> ' : ''}${a.to ? (a.to === name ? 'You’re' : esc(a.to) + ' is') + ' down to scout them' : 'Any of us can scout them'}, asked by ${jobFrom(a)}`).join('<br>')}</p>` : '')(jobs().filter(a => a.ref === num))}
   ${photosStrip(num)}
   ${eventCard(num)}
   ${fold('d-tavg', 'Scouting', avgBody + `<details class="sub" id="d-tentries" ${det('d-tentries', false)}><summary>Scouting entries${sc.length || qn.length ? ' (' + (sc.length + qn.length) + ')' : ''}</summary>${entriesBody}</details>`, true, sc.length ? sc.length + (sc.length === 1 ? ' entry' : ' entries') : '')}
@@ -1490,6 +1693,7 @@ function ddPick(id, v, d) {
   else if (id === 'mft') { mfT = v; ls('mft', mfT); render() }
   else if (id === 'wteam') { W.team = v; render() }
   else if (id === 'scm') { flushDraft(); loadDraft(scTeam, v); render() }
+  else if (id === 'as_to') { const el = $('#as_to'), hit = d.options.find(x => x[0] === v) || d.options[0]; if (el) { el.querySelector('.sv').textContent = hit[1]; el.querySelector('.sv').classList.toggle('ph', !v) } }
   else if (id === 'ebcty') { EB.f.country = v; EB.f.region = ''; EB.f.city = ''; ebPaint() }
   else if (id === 'ebreg') { EB.f.region = v; EB.f.city = ''; if (v && !EB.f.country) EB.f.country = v.split('\u0001')[0]; ebPaint() }
   else if (id === 'ebcity' || id === 'eblvl' || id === 'ebwhen') { EB.f[{ ebcity: 'city', eblvl: 'level', ebwhen: 'when' }[id]] = v; ebPaint() }
@@ -1636,14 +1840,14 @@ document.addEventListener('click', e => {
   else if (a === 'addname') {
     const n = v('myname').replace(/\s+/g, ' ').slice(0, 30); if (!n) return;
     if (!NAMES.includes(n)) put('config', 'main', { ...cfg(), names: [...NAMES, n] });
-    name = n; ls('name', name); $('#myname').value = ''; $('#myname').blur(); render();
+    name = n; ls('name', name); $('#myname').value = ''; $('#myname').blur(); render(); pushSync();
   }
   else if (a === 'peek') { const i = $('#codein'), show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.setAttribute('aria-pressed', show); b.setAttribute('aria-label', show ? 'Hide code' : 'Show code'); b.innerHTML = show ? EYE_OFF : EYE; i.focus() }
   else if (a === 'showcode') { const c = $('#codeval'), show = c.dataset.shown !== '1'; c.dataset.shown = show ? '1' : '0'; c.textContent = show ? code : '•'.repeat(Math.max(6, code.length)); b.textContent = show ? 'Hide' : 'Show'; b.setAttribute('aria-pressed', show) }
   else if (a === 'copycode') copyText(code).then(() => toast('Team code copied'), () => toast('Couldn’t copy – tap Show and copy it by hand'));
   else if (a === 'logout') {
     const n = outbox.length, unsent = n ? n + (n === 1 ? ' change hasn’t' : ' changes haven’t') + ' been sent yet and will be lost. ' : '';
-    ask('Log out of this device?', unsent + 'To get back in you need the team number and the team code (' + code + '). Make sure you have the code saved before you log out.', 'Log out').then(ok => { if (!ok) return; code = ''; ls('code', ''); spec = false; ls('spec', ''); outbox = []; lsJ('outbox', []); lsJ('cache', null); for (const k of COLS) S[k] = []; lastV = -1; loaded = false; rkShown = ''; RK = null; EB.list = null; schedule(); render(); setStatus() })
+    ask('Log out of this device?', unsent + 'To get back in you need the team number and the team code (' + code + '). Make sure you have the code saved before you log out.', 'Log out').then(ok => { if (!ok) return; pushForget(team, code); seenJobs = null; lsJ('seenJobs', null); code = ''; ls('code', ''); spec = false; ls('spec', ''); outbox = []; lsJ('outbox', []); lsJ('cache', null); for (const k of COLS) S[k] = []; lastV = -1; loaded = false; rkShown = ''; RK = null; EB.list = null; schedule(); render(); setStatus() })
   }
   else if (a === 'ebscope') { EB.scope = b.dataset.v; EB.msg = ''; EB.f.when = ''; clearTimeout(ebT); ebLoad(); render() }
   else if (a === 'ebfopen') {
@@ -1746,11 +1950,19 @@ document.addEventListener('click', e => {
   else if (a === 'clearmatch') { if (sure(b)) notes('match', b.dataset.id).forEach(n => del('notes', n.id)) }
   else if (a === 'claim') { const t = b.dataset.t; if (name && t) put('notes', claimId(t), { eventId: ev, kind: 'claim', ref: t, by: name, ts: Date.now() }) }
   else if (a === 'unclaim') { del('notes', claimId(b.dataset.t)) }
+  else if (a === 'assign' || a === 'asap') assignDlg(b.dataset.t || '', a === 'asap')
+  else if (a === 'jobdone') { upd('notes', b.dataset.id, { doneAt: Date.now(), doneBy: name }); toast('Marked done') }
+  else if (a === 'jobdel') { if (sure(b)) del('notes', b.dataset.id) }
+  else if (a === 'notifon') notifEnable(b)
+  else if (a === 'notifoff') { ls('notif', ''); pushForget(team, code); render(); toast('Notifications are off on this device') }
+  else if (a === 'notiftest') notifTest()
+  else if (a === 'qall') { qAll = !qAll; render() }
+  else if (a === 'gojobs') { mTeam = null; tab = 'scout'; ls('tab', tab); scTeam = ''; draft = null; navAnim = 'fwd'; render(); scrollTo({ top: 0, behavior: 'instant' }) }
   else if (a === 'startscout') { if (!name || b.dataset.t === US) return; flushDraft(); scTeam = b.dataset.t; loadDraft(scTeam, ''); navAnim = 'fwd'; render() }
   else if (a === 'scoutfrom') { const t = b.dataset.t; flushDraft(); mTeam = null; tab = 'scout'; ls('tab', tab); if (name && t !== US) { scTeam = t; loadDraft(t, '') } else { scTeam = ''; draft = null } render() }
   else if (a === 'donescout') { flushDraft(); scTeam = ''; draft = null; navAnim = 'back'; render() }
   else if (a === 'resetdraft') { if (sure(b)) { draft = { ...newDraft(scTeam, draft.match), id: draft.id }; saveDraft(0); lastView = ''; render() } }
-  else if (a === 'setname') { flushDraft(); scTeam = ''; draft = null; name = b.dataset.v; ls('name', name); render() }
+  else if (a === 'setname') { flushDraft(); scTeam = ''; draft = null; name = b.dataset.v; ls('name', name); render(); pushSync() }
   else if (a === 'theme') { ls('theme', (ls('theme') || osTheme()) === 'dark' ? 'light' : 'dark'); applyTheme() }
   else if (a === 'rate') { // update in place so the choice eases across instead of the whole form redrawing
     const f = b.dataset.f; draft[f] = draft[f] == +b.dataset.v ? 0 : +b.dataset.v;
@@ -1782,6 +1994,7 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'n_rem') { ls('nrem', t.checked ? '1' : '0'); pushSync(); render(); return }
   if (t.id === 'w_saved') { const b = document.querySelector('[data-act=wdone]'); if (b) b.disabled = !t.checked; return }
   if (t.dataset.f && draft && tab === 'scout') { draft[t.dataset.f] = t.value; saveDraft(0) }
 });

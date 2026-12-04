@@ -1,6 +1,6 @@
 // Offline support: keeps a copy of the app itself so it opens with no signal.
 // Data (/api) is never cached here – the app keeps its own copy and an outbox of unsent changes.
-const CACHE = 'recon-v70';
+const CACHE = 'recon-v71';
 const SHELL = ['/', '/index.html', '/tokens.css', '/app.css', '/glass.css', '/app.js', '/fonts/inter-latin-wght-normal.woff2', '/fonts/inter-latin-ext-wght-normal.woff2', '/fonts/plus-jakarta-sans-latin-wght-normal.woff2', '/fonts/plus-jakarta-sans-latin-ext-wght-normal.woff2', '/fonts/jetbrains-mono-latin-400-normal.woff2', '/fonts/jetbrains-mono-latin-500-normal.woff2', '/logo.svg', '/logo-light.svg', '/manifest.webmanifest', '/icon.svg', '/icon-light.svg', '/icon-dark.svg', '/icon-32.png', '/icon-32-light.png', '/favicon.ico', '/icon-192.png', '/icon-512.png', '/icon-maskable-192.png', '/icon-maskable-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -28,5 +28,22 @@ self.addEventListener('fetch', (e) => {
       if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
       clearTimeout(timer); if (!done) { done = true; resolve(res); }
     }).catch(() => { clearTimeout(timer); if (!done) fallback().then((hit) => { done = true; resolve(hit || Response.error()); }); });
+  }));
+});
+
+// Notifications. The server sends a push (encrypted for this phone) when someone gives this scout a job, a team is needed ASAP, or an
+// assigned team is about to play: { title, body, tag, url }. A tap opens Recon (or brings it forward) on the Scout tab.
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'Recon', { body: d.body || '', tag: d.tag || undefined, renotify: !!d.tag, icon: '/icon-192.png', data: { url: d.url || '/?tab=scout' } }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = (e.notification.data && e.notification.data.url) || '/?tab=scout';
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+    const c = cs.find((x) => new URL(x.url).origin === location.origin);
+    if (c) { c.postMessage({ type: 'open', url }); return c.focus(); }
+    return self.clients.openWindow(url);
   }));
 });

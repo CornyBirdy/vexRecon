@@ -53,6 +53,8 @@ can reset the code (see Admin).
   never shown to spectators. A team keeps photos for its 5 most recent events (by start date); older ones are deleted automatically.
 - **Bracket**: once the finals begin, Matches → Bracket shows every elimination round with the scores and winners, and empty slots for what's still to come.
 - **Livestream**: a Watch live button on the Event home when the event is streamed. The link comes from VEX Events' Webcasts page (https://events.vex.com/webcasts, fetched by the server and shared by all teams, at most every 20 minutes), or the team pastes one (More → Livestream). YouTube and Vimeo streams also get **Find a match** and a **Watch** button on played matches, which open [VEX Match Jumper](https://jumper.robostem.org) at that match.
+- **Scouting jobs and order**: anyone on the team can ask a teammate (or anyone) to scout a team, from the Scout tab (**Assign a team**) or a team's page (**Assign to a scout**, **Scout ASAP**), with an optional note. The Scout tab shows each scout **Your scouting order**: ASAP jobs first, then the teams in our upcoming matches (soonest match first; in one match our partner before the opposition), then other jobs. Teams someone already scouted, or that another scout has as a job or dibs, are left out of your order. A job clears when its scout saves a scouting entry for that team (or taps Done). **Team scouting jobs** lists every open job. Jobs for you also show as a badge on the Scout tab and a card on the Event home. Scouts are identified by the name picked on each phone (Team settings → Scouts), so two people using the same name share jobs.
+- **Notifications** (Team settings → Notifications, per device): a notification for a new job or ASAP request, and a heads-up about 10 minutes before a team in your order plays. With the VAPID keys set (see below) they come as Web Push even when Recon is closed; without them, or where push isn't available, they show inside the app. On iPhone and iPad push only works once Recon is added to the Home Screen (iOS 16.4 or later). Heads-ups for assigned teams are pushed by the server; the rest of your order only reminds you while Recon is open.
 - **Picklist**: drag or use the arrows; rank and OPR shown on each row. Alliance requests live here too, with an **Add to picklist** button.
 - **Live and offline**: teammates' changes show up within seconds; with no signal, changes are kept on the phone
   and sent when it's back (the header shows `Offline · 3 unsaved`).
@@ -91,6 +93,8 @@ Needs Node.js and a free Cloudflare account.
 |---|---|
 | `ROBOTEVENTS_KEY` | VEX Events API key (secret). Needed to import events and to check team numbers at sign-up. |
 | `YOUTUBE_KEY` | Optional, secret. A free YouTube Data API v3 key (Google Cloud console → APIs & Services → enable *YouTube Data API v3* → Credentials → Create API key). Lets Recon jump straight to matches in an event's YouTube stream; without it those buttons open VEX Match Jumper instead. Uses a few of the 10,000 free daily units per event every 10 minutes. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Optional, secret. Turn on push notifications (see below). Without them notifications only show while Recon is open. |
+| `VAPID_SUBJECT` | Optional. Contact for the push services, `https://…` or `mailto:…` (default `https://vexrecon.pages.dev`). |
 | `ADMIN_CODE` | Optional, secret. Lets the owner reset or remove a team (see below). |
 | `TEAM_CODE` | Only for the original single-team install: the old Invictus code. The first time 52111A signs in with it, 52111A is set up as a team (its data space is `scout`). Can be removed afterwards. |
 | `LEGACY_TEAM`, `LEGACY_TEAM_NAME` | Optional overrides for that original team (default `52111A`, `Invictus`). |
@@ -102,6 +106,13 @@ old code, for 52111A) and re-import their events. Scouting notes made on Netlify
 makes 1 + (team pages) + (one per division) calls (24 for a 10-division, 700-team event) and gets the rankings on the next
 quick refresh if there are too many calls left. The team code check is kept light for the CPU limit (see Security notes).
 The phones check for changes every 10 seconds, which stays well inside D1's free reads.
+
+### Push notifications (optional)
+Push needs a VAPID key pair, made once. On your PC with Node.js:
+```
+node -e "const c=require('crypto'),k=c.generateKeyPairSync('ec',{namedCurve:'prime256v1'}).privateKey.export({format:'jwk'});console.log('VAPID_PUBLIC_KEY='+Buffer.concat([Buffer.from([4]),Buffer.from(k.x,'base64url'),Buffer.from(k.y,'base64url')]).toString('base64url'));console.log('VAPID_PRIVATE_KEY='+k.d)"
+```
+Add both values as secrets (Workers & Pages → vexrecon → Settings → Variables and Secrets, or `npx wrangler pages secret put VAPID_PUBLIC_KEY` and the same for `VAPID_PRIVATE_KEY`), then deploy again. Keep the private key secret. If you ever change the keys, every phone signs up again by itself the next time Recon opens.
 
 ### Admin
 Easiest: on the welcome screen or About, tap the Invictus logo 11 times. A dialog asks for the admin code and a team number, then gives a new code or removes the team. Or from a terminal:
