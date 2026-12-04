@@ -115,10 +115,14 @@ const rec = r => r.w + '-' + r.l + '-' + r.t;
 // ---------- season stats from VEX Events (skills, season record, awards) ----------
 // Loaded by the server a few teams at a time and shared with everyone (collection 'stats', one doc per event).
 const stDoc = () => S.stats.find(s => s.eventId === ev);
-const stOf = n => { const d = stDoc(); return d && d.teams && d.teams[n] && !d.teams[n].err ? d.teams[n] : null };
+// A team's season is the same at every event, so when this event's copy failed to load (VEX Events was busy), use the one from
+// another event that did, minus the part that is about that other event.
+const stOwn = n => { const d = stDoc(), r = d && d.teams && d.teams[n]; return r && !r.err ? r : null };
+const stOther = n => { for (const d of S.stats) { if (d.eventId === ev || !d.teams) continue; const r = d.teams[n]; if (r && !r.err && !r.part) return { ...r, cur: null } } return null };
+const stOf = n => { const r = stOwn(n); return r && !(r.part && r.d == null && r.p == null) ? r : stOther(n) || r };
 const has = v => v != null;
 // VEX Events didn't answer for this team's season (or only partly): its skills are unknown, not zero
-const stMiss = n => { const d = stDoc(), r = d && d.teams && d.teams[n]; return !!r && (!!r.err || (!!r.part && r.d == null && r.p == null)) };
+const stMiss = n => { const d = stDoc(), r = d && d.teams && d.teams[n]; return !!r && (!!r.err || (!!r.part && r.d == null && r.p == null)) && !stOther(n) };
 const sumOf = (a, b) => has(a) || has(b) ? (a || 0) + (b || 0) : null;
 // d = driver, p = programming (autonomous), c = the two added together, a = average of c across the events they've done
 // The event's live skills (from VEX Events, refreshed with the scores) win over the season crawl, which can be hours old.
@@ -329,8 +333,13 @@ async function refreshStats(force) {
   const id = ev; statsBusy = true; statsMsg('Loading season stats…');
   document.querySelectorAll('[data-act=refstats]').forEach(b => { b.disabled = true });
   try {
-    for (let off = 0; ;) {
+    for (let off = 0, waits = 0; ;) {
       const d = await api('/stats', { eventId: id, offset: off, force: !!force });
+      if (d.wait) { // VEX Events allows about 100 requests a minute: wait as long as it asks, then carry on with the same teams
+        if (++waits > 12) { statsFailAt = Date.now(); statsMsg('VEX Events is busy. Tap Refresh in a minute to load the rest.'); break }
+        for (let w = Math.ceil(d.wait) + 1; w > 0; w--) { statsMsg(`VEX Events is busy, carrying on in ${w}s…` + (d.total ? ` ${off} of ${d.total} teams` : '')); await new Promise(r => setTimeout(r, 1000)) }
+        continue
+      }
       if (d.busy) { statsMsg('Someone else is loading them…'); break }
       if (d.fresh) { statsMsg('Already up to date.'); break }
       if (d.done) { statsBusy = false; await pull(); break } // not busy any more, so the re-render shows 'Updated …'
@@ -1102,7 +1111,7 @@ function vSkills() {
   </tbody></table></div>
   ${scp === 'event' && rows.some(r => has(r.da) || has(r.pa)) ? `<p class="mut">Runs so far: <b>${rows.reduce((n, r) => n + (r.da || 0), 0)}</b> driver, <b>${rows.reduce((n, r) => n + (r.pa || 0), 0)}</b> autonomous, as VEX Events counts them.</p>` : ''}
   <p class="mut">Ranked by ${sortName} score ${scopeName}, among the teams at this event. ${scp === 'season' ? 'Avg = average combined score across the events they’ve done skills at. ' : ''}Tap a team for its full season.</p>
-  <div class="foot"><span class="stmsg mut">${statsBusy ? 'Loading season stats…' : 'Updated ' + new Date(scp === 'event' && off && off.sk ? off.t : d.t).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</span><span class="grow"></span>${refresh}</div></div>`;
+  <div class="foot"><span class="stmsg mut">${statsBusy ? 'Loading season stats…' : ((t) => t ? 'Updated ' + new Date(t).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'Partly loaded')(scp === 'event' && off && off.sk ? off.t : d.t)}</span><span class="grow"></span>${refresh}</div></div>`;
 }
 // ---------- event browser: find an event on VEX Events instead of typing its code ----------
 // Results come from the server (/api/events). Typing filters them there (after a short pause); the list is painted

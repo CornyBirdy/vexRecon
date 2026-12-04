@@ -85,15 +85,20 @@ const teamPlace = (t) => { const l = t.location || {}; return { city: l.city || 
 const placeText = (p) => [p.city, p.region, p.country].filter(Boolean).join(", ");
 
 function client(env) {
-  let used = 0;
+  let used = 0, limited = 0; // limited = seconds VEX Events asked us to wait (it allows about 100 requests a minute)
   async function re(p, tries = 0) {
     const key = env.ROBOTEVENTS_KEY;
     if (!key) throw new Error("ROBOTEVENTS_KEY is not set in Cloudflare");
+    if (limited > 3) throw new Error("RobotEvents said 429"); // already told to wait: don't spend more requests
     if (used >= FETCH_MAX) throw new Error("That needs more VEX Events requests than one call can make. Try again; if it keeps happening the event is too big for the free plan.");
     used++;
     const r = await fetch(RE + p, { headers: { Authorization: "Bearer " + key, Accept: "application/json" } });
     // rate limited: wait a moment and try again (the season stats make a lot of requests)
-    if (r.status === 429 && tries < 3) { await sleep(Math.min((+r.headers.get("retry-after") || tries + 1) * 1000, 3000)); return re(p, tries + 1); }
+    if (r.status === 429) {
+      const wait = +r.headers.get("retry-after") || tries + 1;
+      if (wait > 3 || tries >= 3) { limited = Math.max(limited, Math.min(wait, 90)); throw new Error("RobotEvents said 429"); } // a long wait: tell the phone to come back later
+      await sleep(wait * 1000); return re(p, tries + 1);
+    }
     if (!r.ok) throw new Error("RobotEvents said " + r.status);
     return r.json();
   }
@@ -121,7 +126,7 @@ function client(env) {
     if (!r.ok) throw new Error("YouTube said " + r.status);
     return r.json();
   }
-  return { re, all, page, yt, left: () => FETCH_MAX - used, hasKey: !!env.ROBOTEVENTS_KEY, hasYt: !!env.YOUTUBE_KEY };
+  return { re, all, page, yt, limited: () => limited, left: () => FETCH_MAX - used, hasKey: !!env.ROBOTEVENTS_KEY, hasYt: !!env.YOUTUBE_KEY };
 }
 
 // ---------- Livestreams ----------
@@ -490,14 +495,22 @@ function summarize(t, sk, rk, aw) {
   };
 }
 
+// A team's season is the same whichever event it's shown at, so a finished entry is kept in a shared cache (one row per team and
+// season) and reused by every event, and by every team using Recon. VEX Events allows about 100 requests a minute and a team costs
+// 3, so a big event can't be loaded in one go; teams already in the cache cost nothing.
+const TS_FRESH = 3 * 3600e3;
+const tsKey = (season, n) => "ts_" + season + "_" + n;
+const curOf = (e, reid) => { const c = (e.sh || []).find((z) => z.id === reid); return c ? { d: c.d, p: c.p, da: c.da, pa: c.pa } : null; };
+const withHere = (e, t, reid) => ({ ...e, n: t.number, loc: t.loc, gr: t.gr, rb: t.rb, cur: curOf(e, reid) });
+
 async function teamStats(x, t, season, reid) {
   const q = "?season%5B%5D=" + season;
-  // a request that fails (rate limit, timeout) is tried once more after a moment, so one hiccup doesn't leave a team with
-  // "no skills" when it really has some
-  const get = (p) => x.all(p).catch(() => sleep(1200).then(() => x.all(p)).catch(() => null));
+  // a request that fails (a hiccup) is tried once more after a moment, so one failure doesn't leave a team with "no skills" when it
+  // really has some. A rate limit isn't retried here: the phone is told how long to wait instead.
+  const get = (p) => x.all(p).catch(() => (x.limited() ? null : sleep(1200).then(() => x.all(p)).catch(() => null)));
   const [sk, rk, aw] = await Promise.all([get(`/teams/${t.id}/skills${q}`), get(`/teams/${t.id}/rankings${q}`), get(`/teams/${t.id}/awards${q}`)]);
   if (!sk && !rk && !aw) return { n: t.number, loc: t.loc, gr: t.gr, rb: t.rb, err: 1 };
-  return summarize({ ...t, reid }, sk, rk, aw);
+  return { ...summarize({ ...t, reid }, sk, rk, aw), at: Date.now() };
 }
 
 // ---------- notifications (Web Push) ----------
@@ -829,9 +842,14 @@ export async function onRequest(ctx) {
         const cur = await store.get("stats/" + eid);
         const incomplete = cur && cur.teams && Object.values(cur.teams).some((r) => r.err || r.part);
         if (!body.force && cur && cur.t && !incomplete && Date.now() - cur.t < 600000) return json({ ok: true, fresh: true, done: true });
-        const teams = await x.all(`/events/${evDoc.reid}/teams`);
-        let season = evDoc.season;
-        if (!season) { const one = await x.re("/events/" + evDoc.reid); season = one.season && one.season.id; }
+        let teams, season = evDoc.season;
+        try {
+          teams = await x.all(`/events/${evDoc.reid}/teams`);
+          if (!season) { const one = await x.re("/events/" + evDoc.reid); season = one.season && one.season.id; }
+        } catch (err) {
+          if (x.limited()) return json({ ok: true, done: false, next: 0, total: 0, wait: x.limited() }); // told to slow down: come back after the wait
+          throw err;
+        }
         if (!season) return json({ error: "VEX Events didn't say which season this event is in" }, 502);
         lock = {
           t: Date.now(), season,
@@ -844,12 +862,27 @@ export async function onRequest(ctx) {
       }
       const slice = lock.roster.slice(off, off + CHUNK);
       const doc = (await store.get("stats/" + eid)) || {};
-      // teams that loaded completely last time are kept (unless this is a forced refresh or an old one); only the incomplete ones are fetched again
-      const keep = (n) => { const r = doc.teams && doc.teams[n]; return !body.force && r && !r.err && !r.part && doc.t && Date.now() - doc.t < 600000 && doc.season === lock.season; };
-      const res = await Promise.all(slice.map((t) => keep(t.number) ? doc.teams[t.number] : teamStats(x, t, lock.season, evDoc.reid)));
-      doc.eventId = eid; doc.season = lock.season; doc.teams = doc.teams || {};
+      const shared = new Store(db, "", "_cache"), maxAge = body.force ? 120000 : TS_FRESH;
+      const fresh = (r) => r && !r.err && !r.part && r.at && Date.now() - r.at < maxAge;
+      // a team that loaded completely is kept (this event's copy, or the shared one from any other event); only the rest are fetched
+      const have = doc.season === lock.season ? doc.teams || {} : {};
+      const need = slice.filter((t) => !fresh(have[t.number]));
+      const cached = need.length ? await shared.getMany(need.map((t) => tsKey(lock.season, t.number))) : [];
+      const loaded = []; // fetched from VEX Events just now
+      const res = await Promise.all(slice.map(async (t) => {
+        if (fresh(have[t.number])) return have[t.number];
+        const c = cached[need.indexOf(t)];
+        if (fresh(c)) return withHere(c, t, evDoc.reid);
+        const r = await teamStats(x, t, lock.season, evDoc.reid);
+        if (r.at && !r.part) loaded.push(r);
+        return r;
+      }));
+      if (loaded.length) await shared.setMany(loaded.map((r) => [tsKey(lock.season, r.n), { ...r, cur: null }]));
+      doc.eventId = eid; doc.season = lock.season; doc.teams = have;
       for (const r of res) doc.teams[r.n] = r;
-      const next = off + CHUNK, done = next >= lock.roster.length;
+      // VEX Events said to slow down: this chunk stays where it is, and the phone asks for it again after the wait
+      const wait = res.some((r) => r.err || r.part) ? x.limited() : 0;
+      const next = wait ? off : off + CHUNK, done = !wait && next >= lock.roster.length;
       if (done) {
         const here = new Set(lock.roster.map((t) => t.number));
         for (const k of Object.keys(doc.teams)) if (!here.has(k)) delete doc.teams[k]; // team left the event
@@ -858,7 +891,7 @@ export async function onRequest(ctx) {
       await store.set("stats/" + eid, doc);
       if (done) { await store.delete(lockKey); await bump(); }
       else await store.set(lockKey, { ...lock, t: Date.now() });
-      return json({ ok: true, done, next, total: lock.roster.length });
+      return json({ ok: true, done, next, total: lock.roster.length, ...(wait ? { wait } : {}) });
     }
 
     if (path === "/import") {

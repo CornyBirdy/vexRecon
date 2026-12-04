@@ -20,6 +20,7 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 - **AP and SP, with an explanation.** **AP** is autonomous points and **SP** is strength of schedule points, the two tiebreakers after win points (WP). They show on each team's Rankings card and on the team's page, with a short note on what WP, AP and SP mean. They only show once VEX Events has official rankings.
 
 ### Fixed
+- **Season best now loads at big events (it was missing for teams like 52111A at the Nationals).** VEX Events only allows about 100 requests a minute, and each team's season takes 3, so a 40-team event ran out part way through and the last teams showed **couldn't load**. A team's season is the same at every event, so Recon now remembers each team once it has loaded and reuses it at the next event (teams you've already seen cost nothing). When VEX Events does say "slow down", Recon waits as long as it asks ("VEX Events is busy, carrying on in 20s…") and carries on with the same teams instead of giving up on them. If one event's copy of a team still failed, its season best from another event is shown in the meantime.
 - **A team no longer shows "no skills" just because VEX Events didn't answer.** If VEX Events was busy or timed out while loading a team's season, that team used to look like it had never run skills. Failed requests are now tried again, a team that still didn't load is marked **couldn't load** instead of a plain dash, and tapping **Refresh** retries only those teams (even within 10 minutes of the last load).
 
 ### Changed
