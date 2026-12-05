@@ -1,7 +1,7 @@
 // Recon API: a Cloudflare Pages Function that answers everything under /api/*.
 // Data lives in one D1 table, docs(collection, id, json) (see schema.sql). Bindings: DB (D1), ROBOTEVENTS_KEY,
 // TEAM_CODE, ADMIN_CODE, LEGACY_TEAM, LEGACY_TEAM_NAME, YOUTUBE_KEY (optional: match jumping in YouTube streams),
-// VAPID_PUBLIC_KEY + VAPID_PRIVATE_KEY (optional: push notifications), VAPID_SUBJECT (optional).
+// VAPID_PUBLIC_KEY + VAPID_PRIVATE_KEY (optional: push notifications; secrets only apply after the next deploy), VAPID_SUBJECT (optional).
 
 const COLS = ["events", "teams", "matches", "notes", "config", "rankings", "stats"];
 const IDOK = /^[A-Za-z0-9_.\-]{1,200}$/;
@@ -598,19 +598,54 @@ const b64u = (buf) => { let s = ""; for (const c of new Uint8Array(buf)) s += St
 const unb64u = (s) => Uint8Array.from(atob(String(s).replace(/-/g, "+").replace(/_/g, "/") + "===".slice((String(s).length + 3) % 4)), (c) => c.charCodeAt(0));
 const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
 const pushReady = (env) => !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY);
-let VAPID = null; // { pub, key } imported once per server instance
-async function vapidKey(env) {
-  if (VAPID && VAPID.pub === env.VAPID_PUBLIC_KEY) return VAPID.key;
-  const p = unb64u(env.VAPID_PUBLIC_KEY);
-  const key = await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", x: b64u(p.slice(1, 33)), y: b64u(p.slice(33, 65)), d: env.VAPID_PRIVATE_KEY, ext: true }, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
-  VAPID = { pub: env.VAPID_PUBLIC_KEY, key };
-  return key;
+// Secrets get pasted by hand, so read them forgivingly: a pasted "VAPID_PRIVATE_KEY=" prefix, quotes, spaces and line breaks are
+// dropped, and plain base64 is read like base64url. The private key may be the raw 32-byte "d" (what the README makes), a JWK, or
+// a PKCS#8 PEM. The pair is checked once (sign, then verify with the public key) so a wrong key shows up in Team settings instead
+// of every push failing quietly. Returns { ok, pub, key } or { ok: false, why }.
+const cleanSecret = (v, name) => String(v || "").trim().replace(new RegExp("^(export\\s+)?" + name + "\\s*[=:]\\s*", "i"), "").replace(/^["'`]+|["'`]+$/g, "").trim();
+const cleanB64 = (v) => v.replace(/\s+/g, "").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const NOT_PAIR = "VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY aren’t a pair. Make a new pair and add both again.";
+let VAPID = null; // { src, res } checked once per server instance
+async function vapid(env) {
+  if (!pushReady(env)) return { ok: false, why: "missing" };
+  const src = env.VAPID_PUBLIC_KEY + "\n" + env.VAPID_PRIVATE_KEY;
+  if (VAPID && VAPID.src === src) return VAPID.res;
+  let res;
+  try {
+    const pub = cleanB64(cleanSecret(env.VAPID_PUBLIC_KEY, "VAPID_PUBLIC_KEY"));
+    if (!/^[A-Za-z0-9_-]+$/.test(pub)) throw new Error("VAPID_PUBLIC_KEY isn’t base64url text.");
+    const p = unb64u(pub);
+    if (p.length !== 65 || p[0] !== 4) throw new Error("VAPID_PUBLIC_KEY should be 65 bytes (87 characters starting with B), but it’s " + p.length + " bytes.");
+    const raw = cleanSecret(env.VAPID_PRIVATE_KEY, "VAPID_PRIVATE_KEY"), alg = { name: "ECDSA", namedCurve: "P-256" };
+    let key;
+    if (/^-----BEGIN/.test(raw)) {
+      const der = unb64u(cleanB64(raw.replace(/-----[^-]+-----/g, "")));
+      key = await crypto.subtle.importKey("pkcs8", der, alg, false, ["sign"]);
+    } else {
+      let d = raw;
+      if (raw.startsWith("{")) { const j = JSON.parse(raw); d = j.d || ""; }
+      d = cleanB64(d);
+      if (!/^[A-Za-z0-9_-]+$/.test(d) || unb64u(d).length !== 32) throw new Error("VAPID_PRIVATE_KEY should be 32 bytes (43 characters), but it’s " + (/^[A-Za-z0-9_-]+$/.test(d) ? unb64u(d).length + " bytes" : "not base64url text") + ".");
+      key = await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", x: b64u(p.slice(1, 33)), y: b64u(p.slice(33, 65)), d, ext: true }, alg, false, ["sign"]).catch(() => null);
+      if (!key) throw new Error(NOT_PAIR); // some runtimes check the pair already on import
+    }
+    const msg = enc.encode("recon-vapid-check"), sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, msg);
+    const ver = await crypto.subtle.importKey("raw", p, alg, false, ["verify"]);
+    if (!(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, ver, sig, msg))) throw new Error(NOT_PAIR);
+    res = { ok: true, pub, key };
+  } catch (err) {
+    res = { ok: false, why: /^VAPID_/.test(err.message || "") ? err.message : "The VAPID keys couldn’t be read (" + String(err.message || err).slice(0, 120) + "). Make a new pair with the README command and add both again." };
+  }
+  VAPID = { src, res };
+  return res;
 }
 async function vapidAuth(env, endpoint) {
+  const v = await vapid(env);
+  if (!v.ok) throw new Error(v.why);
   const h = b64u(enc.encode(JSON.stringify({ typ: "JWT", alg: "ES256" })));
-  const c = b64u(enc.encode(JSON.stringify({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: env.VAPID_SUBJECT || "https://vexrecon.pages.dev" })));
-  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, await vapidKey(env), enc.encode(h + "." + c));
-  return "vapid t=" + h + "." + c + "." + b64u(sig) + ", k=" + env.VAPID_PUBLIC_KEY;
+  const c = b64u(enc.encode(JSON.stringify({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: String(env.VAPID_SUBJECT || "").trim() || "https://vexrecon.pages.dev" })));
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, v.key, enc.encode(h + "." + c));
+  return "vapid t=" + h + "." + c + "." + b64u(sig) + ", k=" + v.pub;
 }
 async function hkdf(salt, ikm, info, len) {
   const k = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
@@ -630,15 +665,16 @@ async function pushBody(keys, text) { // RFC 8291: one aes128gcm record for the 
   return cat(head, asPub, ct);
 }
 // Send one notification ({ title, body, tag, url }) to one subscription. Returns the push service's status code.
-async function pushOne(env, sub, msg, ttl = 3600) {
+async function pushOne(env, sub, msg, ttl = 3600, info = null) { // info, if given, gets the push service's reply text on a failure
   const r = await fetch(sub.endpoint, { method: "POST", body: await pushBody(sub.keys, JSON.stringify(msg)), headers: {
     Authorization: await vapidAuth(env, sub.endpoint), "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream", TTL: String(ttl), Urgency: "high" } });
+  if (info && r.status >= 300) info.text = (await r.text().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 200);
   return r.status;
 }
 const pushSubs = async (db, rec) => (await db.prepare("SELECT id, json FROM docs WHERE collection = ?1").bind(rec.store + "/push").all()).results.map((r) => ({ id: r.id, ...JSON.parse(r.json) }));
 // Send to the team's phones that `pick` chooses; forgets subscriptions the push service says are gone. Returns how many went out.
 async function pushTo(env, db, rec, pick, msg, max = PUSH_PER_CALL) {
-  if (!pushReady(env) || max < 1) return 0;
+  if (max < 1 || !(await vapid(env)).ok) return 0;
   const subs = (await pushSubs(db, rec)).filter((s) => s.on !== false && pick(s)).slice(0, max);
   let n = 0;
   await Promise.all(subs.map(async (s) => {
@@ -861,7 +897,7 @@ export async function onRequest(ctx) {
     // Notifications: GET says whether push is set up (and the key phones subscribe with); POST saves this phone's subscription
     // with the scout name it uses ({ sub, name, rem }), removes it ({ endpoint, off: true }) or sends it a test ({ endpoint, test: true }).
     if (path === "/push") {
-      if (req.method !== "POST") return json({ ok: true, key: pushReady(env) ? env.VAPID_PUBLIC_KEY : "" });
+      if (req.method !== "POST") { const v = await vapid(env); return json({ ok: true, key: v.ok ? v.pub : "", why: v.ok ? "" : v.why }); }
       const ep = String((body.sub && body.sub.endpoint) || body.endpoint || "");
       if (!/^https:\/\/[^\s]{10,800}$/.test(ep)) return json({ error: "Bad request" }, 400);
       const id = b64u(await crypto.subtle.digest("SHA-256", enc.encode(ep))).slice(0, 32).replace(/[^A-Za-z0-9_-]/g, "x"), col = rec.store + "/push";
@@ -869,17 +905,21 @@ export async function onRequest(ctx) {
       if (body.test) {
         const s = await store.get("push/" + id);
         if (!s) return json({ error: "This phone isn’t signed up for notifications. Turn them off and on again." }, 404);
-        if (!pushReady(env)) return json({ error: "Push isn’t set up on the server." }, 503);
-        const st = await pushOne(env, s, { title: "Recon notifications work", body: "You’ll get scouting jobs, ASAP requests and match heads-ups here.", tag: "test", url: "/?tab=scout" });
-        if (st === 404 || st === 410) { await store.delete("push/" + id); return json({ error: "Your phone dropped this subscription. Turn notifications off and on again." }, 410); }
-        return st < 300 ? json({ ok: true }) : json({ error: "The push service said " + st }, 502);
+        const v = await vapid(env);
+        if (!v.ok) return json({ error: v.why === "missing" ? "Push isn’t set up on the server: the VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY secrets aren’t there. Add them in Cloudflare, then deploy again." : v.why }, 400);
+        let st; const info = {};
+        try { st = await pushOne(env, s, { title: "Recon notifications work", body: "You’ll get scouting jobs, ASAP requests and match heads-ups here.", tag: "test", url: "/?tab=scout" }, 600, info); }
+        catch (err) { return json({ error: "Couldn’t reach the push service (" + String(err.message || err).slice(0, 120) + ")." }, 400); }
+        if (st === 404 || st === 410) { await store.delete("push/" + id); return json({ error: "Your phone dropped this subscription. Turn notifications off and on again." }, 400); }
+        if (st === 401 || st === 403) return json({ error: "The push service refused the server’s key (" + st + (info.text ? ": " + info.text : "") + "). If the VAPID keys were changed, turn notifications off and on again on this phone.", stale: true }, 400);
+        return st < 300 ? json({ ok: true }) : json({ error: "The push service said " + st + (info.text ? ": " + info.text : "") }, 400);
       }
       const k = body.sub && body.sub.keys;
       if (!k || !/^[A-Za-z0-9_-]{80,100}$/.test(k.p256dh || "") || !/^[A-Za-z0-9_-]{16,30}$/.test(k.auth || "")) return json({ error: "Bad request" }, 400);
       const n = await db.prepare("SELECT COUNT(*) AS n FROM docs WHERE collection = ?1 AND id != ?2").bind(col, id).first("n");
       if (n >= PUSH_MAX_SUBS) await db.prepare("DELETE FROM docs WHERE collection = ?1 AND id IN (SELECT id FROM docs WHERE collection = ?1 ORDER BY json_extract(json, '$.t') LIMIT ?2)").bind(col, n - PUSH_MAX_SUBS + 1).run();
       await store.set("push/" + id, { endpoint: ep, keys: { p256dh: k.p256dh, auth: k.auth }, name: String(body.name || "").slice(0, 30), rem: body.rem !== false, on: true, t: Date.now() });
-      return json({ ok: true, push: pushReady(env) });
+      return json({ ok: true, push: (await vapid(env)).ok });
     }
 
     // Robot photos: /photos lists a team's photos at an event, /photo adds or deletes one. Never part of /state.

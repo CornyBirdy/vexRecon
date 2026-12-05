@@ -54,6 +54,7 @@ can reset the code (see Admin).
 - **Bracket**: once the finals begin, a **Finals bracket is out** notice on the Matches tab opens every elimination round with the scores and winners, and empty slots for what's still to come.
 - **Scouting jobs and order**: anyone on the team can ask a teammate (or anyone) to scout a team, from the Scout tab (**Assign a team**) or a team's page (**Assign to a scout**, **Scout ASAP**), with an optional note. The Scout tab shows each scout **Your scouting order**: ASAP jobs first, then the teams in our upcoming matches (soonest match first; in one match our partner before the opposition), then other jobs. Teams someone already scouted, or that another scout has as a job or dibs, are left out of your order. A job clears when its scout saves a scouting entry for that team (or taps Done). **Team scouting jobs** lists every open job. Jobs for you also show as a badge on the Scout tab and a card on the Event home. Scouts are identified by the name picked on each phone (Team settings → Scouts), so two people using the same name share jobs.
 - **Notifications** (Team settings → Notifications, per device): a notification for a new job or ASAP request, and a heads-up about 10 minutes before a team in your order plays. With the VAPID keys set (see below) they come as Web Push even when Recon is closed; without them, or where push isn't available, they show inside the app. On iPhone and iPad push only works once Recon is added to the Home Screen (iOS 16.4 or later). Heads-ups for assigned teams are pushed by the server; the rest of your order only reminds you while Recon is open.
+- **Livestream and match jumping**: when an event is streamed, the Event home has a **Livestream** card and **Watch live**. For YouTube streams Recon jumps to the exact moment of any played match (**Find a match**, or **Watch** on a match); Vimeo and other streams open in VEX Match Jumper. **Team streams** (Event → More) lists every livestream of a team this season. Needs the optional `YOUTUBE_KEY` below for automatic jumping.
 - **Picklist**: drag or use the arrows; rank and OPR shown on each row. Alliance requests live here too, with an **Add to picklist** button.
 - **Live and offline**: teammates' changes show up within seconds; with no signal, changes are kept on the phone
   and sent when it's back (the header shows `Offline · 3 unsaved`).
@@ -92,6 +93,7 @@ Needs Node.js and a free Cloudflare account.
 |---|---|
 | `ROBOTEVENTS_KEY` | VEX Events API key (secret). Needed to import events and to check team numbers at sign-up. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Optional, secret. Turn on push notifications (see below). Without them notifications only show while Recon is open. |
+| `YOUTUBE_KEY` | Optional, secret. A free YouTube Data API v3 key. Lets Recon work out where each match is in a YouTube stream and jump to it. Without it the Watch buttons open VEX Match Jumper instead. |
 | `VAPID_SUBJECT` | Optional. Contact for the push services, `https://…` or `mailto:…` (default `https://vexrecon.pages.dev`). |
 | `ADMIN_CODE` | Optional, secret. Lets the owner reset or remove a team (see below). |
 | `TEAM_CODE` | Only for the original single-team install: the old Invictus code. The first time 52111A signs in with it, 52111A is set up as a team (its data space is `scout`). Can be removed afterwards. |
@@ -111,6 +113,12 @@ Push needs a VAPID key pair, made once. On your PC with Node.js:
 node -e "const c=require('crypto'),k=c.generateKeyPairSync('ec',{namedCurve:'prime256v1'}).privateKey.export({format:'jwk'});console.log('VAPID_PUBLIC_KEY='+Buffer.concat([Buffer.from([4]),Buffer.from(k.x,'base64url'),Buffer.from(k.y,'base64url')]).toString('base64url'));console.log('VAPID_PRIVATE_KEY='+k.d)"
 ```
 Add both values as secrets (Workers & Pages → vexrecon → Settings → Variables and Secrets, or `npx wrangler pages secret put VAPID_PUBLIC_KEY` and the same for `VAPID_PRIVATE_KEY`), then deploy again. Keep the private key secret. If you ever change the keys, every phone signs up again by itself the next time Recon opens.
+
+Paste only the part after `=` (Recon also copes with the `VAPID_…=` prefix, quotes and stray spaces). Add them to the **Production**
+environment (and Preview too if you test on `beta`). Cloudflare Pages only gives secrets to deployments made **after** they were added,
+so a secret added on its own does nothing until the next deploy (Deployments → … → Retry deployment, or push a commit).
+To check: Team settings → Notifications says whether the server can send push and why not, and **Send a test** sends a real push
+to that phone through the server.
 
 ### Admin
 If someone sets up a team number that isn't theirs, or a team has lost both its code and its recovery key, give it a new code

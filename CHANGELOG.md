@@ -6,6 +6,19 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-05: Livestreams, match jumping, notification fixes
+
+### Added
+- **Watch the livestream.** When an event is streamed, the Event home shows a **Livestream** card (YouTube, Twitch and so on, with **Live now** while the event is on) and a **Watch live** button. The link comes from the event partner's listing on VEX Events (its Webcasts page; the VEX Events data Recon imports has no stream field). Recon checks it on import and every 15 minutes until the event ends, and keeps it after the event drops off that list. If VEX Events doesn't list one, anyone on the team can paste a link under Event → More → **Livestream**, and spectators see it too. The card is hidden when there's no stream.
+- **Jump straight to a match in the stream, with VEX Match Jumper.** For YouTube and Vimeo streams the Livestream card has **Find a match**, and every match that has been played gets a **Watch** button. Both open the stream in [VEX Match Jumper](https://jumper.robostem.org) (by RoboSTEM), which skips to the match. It opens with the event, our team and the stream already loaded. Match **Watch** buttons appear after the event's next update from VEX Events.
+- **Recon jumps to matches in YouTube streams itself.** For a YouTube stream, **Find a match** and each match's **Watch** button now open Recon's own player instead of another site. Pick a team (ours is picked first) and tap any of its matches to skip straight to it; the player stays at the top while you scroll, and **Open on YouTube** opens the same spot in YouTube. Nothing has to be set up per stream: Recon takes the time each match started on VEX Events and the time the stream went live on YouTube. It works with a link to one video or to a whole channel, and finds each day's stream on a multi-day event. Vimeo streams still use VEX Match Jumper, and so does everything if the server has no YouTube key (`YOUTUBE_KEY`, a free YouTube Data API key, set in Cloudflare).
+- **Team streams: find every livestream of a team playing this season.** Type a team number (Event → More → **Team streams**, **Streams from all their events** under Matches on any team's page, or **at other events** in the Livestream player) and Recon lists every V5 event the team entered this season with that event's stream and the team's played matches. Tap a match to watch it: YouTube streams play right inside Recon and skip straight to the match, Vimeo streams (or everything, if the server has no YouTube key) open VEX Match Jumper at that match. The list fills in one event at a time and waits whenever VEX Events asks Recon to slow down. Streams come from the VEX Events Webcasts page; Recon now remembers every stream it sees there, so events keep their stream after they drop off that page. Events with no listed stream are grouped under **No stream found**, each with a link to try in VEX Match Jumper.
+
+### Fixed
+- **Notifications say what's wrong instead of failing quietly.** Team settings → Notifications now tells you if the server has no push keys yet (for example the secrets were added but Recon wasn't deployed again), if the keys are wrong or don't match, or why this phone couldn't sign up, with a **Try again** button.
+- **Send a test** now always goes through the server to your phone (signing the phone up first if needed), so it tests the real thing, and shows the push service's answer if it fails. A phone signed up with old keys signs up again by itself.
+- The server reads the push keys more forgivingly: a pasted `VAPID_PRIVATE_KEY=` prefix, quotes, spaces, line breaks, plain base64, or a JWK or PEM private key all work.
+
 ## [1.6.1] - 2026-12-05: Back button
 
 ### Changed
