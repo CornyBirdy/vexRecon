@@ -1487,7 +1487,7 @@ function vScout() {
     const d = draft, tms = ms.filter(m => m.red.includes(scTeam) || m.blue.includes(scTeam));
     const rel = m => { const s = side(m, scTeam); return s === 'ally' ? ' · with us' : s === 'opp' ? ' · against us' : '' };
     return `<button class="link back" data-act="donescout">‹ All teams</button>
-    <div class="card"><h2><span class="num">${scTeam}</span> ${esc(tName(scTeam))}</h2>
+    <div class="card"><h2><span class="num">${scTeam}</span> ${esc(tName(scTeam))}</h2>${(t => t ? `<div class="mut">${teamSub(t)}</div>` : '')(teams().find(x => x.number === scTeam))}
     ${fld('scm', 'What are you scouting?', dd('scm', d.match, [['', 'Overall / pit scouting (not one match)'], ...tms.map(m => [m.id, 'Match ' + m.label + rel(m) + (scored(m) ? ' · played' : '')])]), 'Overall = your general read of the team. Pick a match to record what you saw in that one match.')}
     ${claimBar(scTeam)}
     <p class="mut hint">Ratings go from 1 (weakest) to 5 (best); the words under each row say what that means. Tap the same number again to clear it.</p></div>
