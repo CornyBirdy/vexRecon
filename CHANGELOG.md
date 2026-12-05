@@ -6,6 +6,14 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-05: The livestream plays inside Recon
+
+### Changed
+- **Watch live, Watch, Find a match and each match's Watch button no longer open VEX Match Jumper.** They open the stream in a player inside Recon: YouTube videos, a YouTube channel's live stream (Recon works out the channel from an @handle link on the server), Vimeo and Twitch. Facebook and other pages that can't be embedded still open in a new tab.
+- **When Recon can't skip to a match** (Vimeo streams, or YouTube streams on a server without a YouTube key), the stream still plays here from the live point, with a short note saying why (and the match's start time when you came from a match), and an **Open on YouTube / Vimeo** button. Find a match only shows when Recon can skip to matches.
+- **Team streams** plays every event's stream in the same player. A match that Recon can't skip to plays from the live point with a note instead of opening another site.
+- VEX Match Jumper is now only a small outside link (**Jumper ↗**) in Team streams, under events VEX Events lists no stream for.
+
 ## [1.7.0] - 2026-12-05: Livestreams, match jumping, notification fixes
 
 ### Added
