@@ -6,6 +6,13 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-05: Notifications that tell you what's wrong
+
+### Fixed
+- **Notifications say what's wrong instead of failing quietly.** Team settings → Notifications now tells you if the server has no push keys yet (for example the secrets were added but Recon wasn't deployed again), if the keys are wrong or don't match, or why this phone couldn't sign up, with a **Try again** button.
+- **Send a test** now always goes through the server to your phone (signing the phone up first if needed), so it tests the real thing, and shows the push service's answer if it fails. A phone signed up with old keys signs up again by itself.
+- The server reads the push keys more forgivingly: a pasted `VAPID_PRIVATE_KEY=` prefix, quotes, spaces, line breaks, plain base64, or a JWK or PEM private key all work.
+
 ## [1.6.1] - 2026-12-05: Back button
 
 ### Changed

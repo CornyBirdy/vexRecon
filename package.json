@@ -6,7 +6,8 @@
     "db:local": "wrangler d1 execute vexrecon --local --file=schema.sql",
     "db:remote": "wrangler d1 execute vexrecon --remote --file=schema.sql",
     "dev": "npm run db:local && wrangler pages dev --port 8888",
-    "deploy": "wrangler pages deploy"
+    "deploy": "wrangler pages deploy",
+    "test": "node --test tests/*.test.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"

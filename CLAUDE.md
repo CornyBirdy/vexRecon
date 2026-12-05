@@ -36,6 +36,7 @@ function also holds the RobotEvents key. Preview locally with `npm run dev` (see
   source (it switches light/dark with the browser, for the tab icon); `icon-light.svg` / `icon-dark.svg` are static copies the header swaps with the app's own theme; PNGs, maskable icons and `favicon.ico` are rendered from it (`icon-32-light.png` is the light-tab favicon).
 
 ## Before you push
+- Run `npm test` (`node --test tests/*.test.mjs`, no install needed) after touching the push code.
 - Add what changed (in plain words, as the user would notice it) to `CHANGELOG.md` under **Unreleased**.
 - **Releases are yours to manage** (the owner has limited deploys, so don't release on every push). Keep working on
   `beta` under **Unreleased**. When the owner asks to put work on `main` (which is what deploys), cut the release in the
