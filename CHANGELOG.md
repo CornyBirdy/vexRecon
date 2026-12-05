@@ -11,6 +11,9 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 - Fullscreen turns the phone to landscape on its own and keeps Recon's controls on screen. On iPhone, which has no fullscreen for web video, the player fills the screen instead.
 - Vimeo and Twitch streams keep their own controls. If YouTube's player can't start, the stream falls back to YouTube's own controls.
 
+### Fixed
+- **Resetting a scouting entry now removes it.** Reset used to save a blank entry, so the team stayed in the Scouted tab and still counted as scouted (and hid from scouting order). It now deletes the entry, so the team goes back to To scout.
+
 ## [1.9.0] - 2026-12-05: One Watch livestream button, Find a match by team or match number
 
 ### Changed
