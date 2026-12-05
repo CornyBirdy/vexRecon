@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const norm = s => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
 const slug = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const APP = { name: 'Recon', version: '1.6.1' };
+const APP = { name: 'Recon', version: '1.6.2' };
 // Signed in as one team: its number is "us" everywhere. Scout names are the team's own list (Team settings).
 let US = '', NAMES = [];
 const COLS = ['events', 'teams', 'matches', 'notes', 'config', 'rankings', 'stats'];
@@ -375,6 +375,7 @@ function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.ad
 const NOTIF_OK = 'Notification' in window && 'serviceWorker' in navigator, PUSH_OK = NOTIF_OK && 'PushManager' in window;
 const REMIND_MS = 10 * 60e3;
 let pushKey = null, pushActive = false, pushAsked = false, pushFail = false; // the server's VAPID key ('' = push isn't set up there; null = not asked yet)
+let pushWhy = '', pushErr = ''; // why the server can't push ('missing' = no keys on this deployment), and why this browser couldn't sign up
 const notifOn = () => ls('notif') === '1' && NOTIF_OK && Notification.permission === 'granted';
 const remOn = () => ls('nrem') !== '0';
 const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
@@ -417,23 +418,32 @@ function checkAlerts() {
 }
 async function pushKeyGet() {
   if (pushKey !== null || pushAsked || spec || !code) return pushKey; pushAsked = true;
-  try { pushKey = (await api('/push')).key || '' } catch (e) { pushAsked = false }
+  try { const j = await api('/push'); pushKey = j.key || ''; pushWhy = pushKey ? '' : (j.why || 'missing') } catch (e) { pushAsked = false }
   return pushKey;
 }
 // Make sure this phone's push subscription is on the server with the current scout name (re-sent when the name changes).
 async function pushSync(force) {
   if (!notifOn() || !PUSH_OK || spec || !code || !name) return;
   try {
+    if (force && pushKey === '') { pushKey = null; pushAsked = false } // ask again: the keys may have been added since
     const key = await pushKeyGet(); if (!key) return;
-    const r = await swReg(); if (!r || !r.pushManager) return;
+    // the app's offline helper (service worker) can take a moment to start on a first visit
+    const r = force ? await Promise.race([navigator.serviceWorker.ready, new Promise(res => setTimeout(() => res(null), 15000))]) : await swReg();
+    if (!r || !r.pushManager) { if (force) throw new Error('Recon’s offline helper didn’t start. Reload the page and try again.'); return }
     let sub = await r.pushManager.getSubscription();
     if (sub && ls('pushKey') && ls('pushKey') !== key) { await sub.unsubscribe().catch(() => {}); sub = null } // the server's key changed
-    if (!sub) sub = await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(key) });
+    if (!sub) {
+      try { sub = await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(key) }) }
+      catch (e) { // a subscription made with an older key blocks a new one: drop it and try once more
+        const old = await r.pushManager.getSubscription(); if (!old) throw e;
+        await old.unsubscribe().catch(() => {}); sub = await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(key) });
+      }
+    }
     ls('pushKey', key);
     const sig = [sub.endpoint, team, name, remOn()].join('|');
     if (force || ls('pushSig') !== sig) { await api('/push', { sub: sub.toJSON(), name, rem: remOn() }); ls('pushSig', sig) }
-    pushActive = true; pushFail = false;
-  } catch (e) { pushActive = false; pushFail = true; if (force) toast('Phone notifications couldn’t be set up here (' + String(e.message || e).slice(0, 80) + '). You’ll still get them while Recon is open.') }
+    pushActive = true; pushFail = false; pushErr = '';
+  } catch (e) { pushActive = false; pushFail = true; pushErr = String(e.message || e).slice(0, 120); if (force) toast('Phone notifications couldn’t be set up here (' + pushErr + '). You’ll still get them while Recon is open.') }
 }
 // Forget this phone's subscription (turned off, or logging out). Takes the team and code because a log-out clears them straight after.
 async function pushForget(t, c) {
@@ -452,12 +462,25 @@ async function notifEnable(b) {
   ls('notif', '1'); await pushSync(true); render();
   toast(pushActive ? 'Notifications are on' : 'Notifications are on while Recon is open');
 }
-async function notifTest() {
+// Sends a real push through the server to this phone, so it tests the whole path. Says plainly what's wrong when it can't.
+async function notifTest(b, again) {
+  if (b) b.disabled = true;
   try {
+    if (!pushActive && PUSH_OK) await pushSync(true);
     const r = await swReg(), sub = pushActive && r && r.pushManager && await r.pushManager.getSubscription();
-    if (sub) { await api('/push', { endpoint: sub.endpoint, test: true }); toast('Test sent. It should arrive in a few seconds.') }
-    else { await notify('Recon notifications work', 'This is what a scouting job looks like.', 'test'); toast('Test shown') }
+    if (sub) {
+      try { await api('/push', { endpoint: sub.endpoint, test: true }) }
+      catch (e) { // the phone signed up with old keys: sign up again once, then retry
+        if (!again && e.data && e.data.stale) { ls('pushSig', ''); await sub.unsubscribe().catch(() => {}); pushActive = false; return notifTest(b, true) }
+        throw e;
+      }
+      toast('Test sent through the server. It should arrive in a few seconds, even with Recon closed.');
+    } else {
+      await notify('Recon notifications work', 'This is what a scouting job looks like.', 'test');
+      toast(pushKey === '' ? 'Shown here only: the server can’t send push yet, so nothing arrives while Recon is closed.' : 'Shown here only: this browser couldn’t sign up for push.');
+    }
   } catch (e) { toast('The test didn’t go through: ' + e.message) }
+  finally { if (b) b.disabled = false; render() }
 }
 const notifHTML = () => {
   const h = '<h3>Notifications</h3>';
@@ -465,10 +488,11 @@ const notifHTML = () => {
   if (isIOS && !standalone()) return h + '<p class="mut">On iPhone and iPad, notifications only work once Recon is installed: tap Share, then <b>Add to Home Screen</b>, open Recon from there and turn them on here.</p>';
   if (Notification.permission === 'denied') return h + '<p class="mut">Notifications are blocked for Recon. Allow them in your browser or phone settings, then come back here.</p>';
   if (!notifOn()) return h + `<p class="mut">Get a notification when someone asks you to scout a team, when a team is needed ASAP, and a few minutes before a team in your scouting order plays. Just for this device${name ? ' (' + esc(name) + ')' : ''}.</p><div class="foot"><span class="grow"></span><button data-act="notifon">Turn on notifications</button></div>`;
-  const how = pushKey === '' ? 'The server isn’t set up for push yet, so they only arrive while Recon is open.' : pushActive ? 'They arrive even when Recon is closed.' : pushFail ? 'This browser couldn’t sign up for push, so they only arrive while Recon is open.' : PUSH_OK ? 'Checking…' : 'This browser only shows them while Recon is open.';
+  const how = pushKey === '' ? (pushWhy === 'missing' ? 'The server isn’t set up for push yet (no VAPID keys on this deployment), so they only arrive while Recon is open.' : 'The server can’t send push: ' + esc(pushWhy) + ' Until that’s fixed they only arrive while Recon is open.')
+    : pushActive ? 'They arrive even when Recon is closed.' : pushFail ? 'This browser couldn’t sign up for push' + (pushErr ? ' (' + esc(pushErr) + ')' : '') + ', so they only arrive while Recon is open.' : PUSH_OK ? 'Checking…' : 'This browser only shows them while Recon is open.';
   return h + `<p class="mut">On for <b>${esc(name || 'this device')}</b>: scouting jobs for you, ASAP requests${remOn() ? ' and match heads-ups' : ''}. ${how}</p>
   <label class="chk"><input type="checkbox" id="n_rem" ${remOn() ? 'checked' : ''}><span><b>Heads-up before a match</b><span class="mut">About 10 minutes before a team in your scouting order plays.</span></span></label>
-  <div class="foot"><span class="grow"></span><button data-act="notiftest">Send a test</button><button class="d" data-act="notifoff">Turn off</button></div>`;
+  <div class="foot"><span class="grow"></span>${pushFail || pushKey === '' ? '<button data-act="notifretry">Try again</button>' : ''}<button data-act="notiftest">Send a test</button><button class="d" data-act="notifoff">Turn off</button></div>`;
 };
 
 const EYE = '<svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -806,6 +830,7 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
   <div class="foot"><span class="grow"></span><button class="d" data-act="logout">Log out</button></div></details>`;
 // What's new, in plain words (the full history is CHANGELOG.md). Newest first; add a line here when something users will notice changes.
 const CHANGES = [
+  ['1.6.2', ['Notifications tell you what’s wrong: Team settings → Notifications says if the server can’t send push yet or this phone couldn’t sign up, and Send a test now sends a real notification through the server.']],
   ['1.6.1', ['The Back button works inside Recon: on Android it closes the open menu, dialog, team page or scouting form, then returns to the Event tab, and only leaves Recon from there.']],
   ['1.6.0', [
     'Ask a teammate to scout a team from the Scout tab or a team’s page, with a note, and flag a team as Scout ASAP. Jobs show at the top of their Scout tab and clear once they scout it.',
@@ -2094,7 +2119,8 @@ document.addEventListener('click', e => {
   else if (a === 'jobdel') { if (sure(b)) del('notes', b.dataset.id) }
   else if (a === 'notifon') notifEnable(b)
   else if (a === 'notifoff') { ls('notif', ''); pushForget(team, code); render(); toast('Notifications are off on this device') }
-  else if (a === 'notiftest') notifTest()
+  else if (a === 'notiftest') notifTest(b)
+  else if (a === 'notifretry') { b.disabled = true; pushSync(true).then(() => { render(); if (pushActive) toast('Push notifications are set up on this phone') }) }
   else if (a === 'qall') { qAll = !qAll; render() }
   else if (a === 'gojobs') { mTeam = null; tab = 'scout'; ls('tab', tab); scTeam = ''; draft = null; navAnim = 'fwd'; render(); scrollTo({ top: 0, behavior: 'instant' }) }
   else if (a === 'startscout') { if (!name || b.dataset.t === US) return; flushDraft(); scTeam = b.dataset.t; loadDraft(scTeam, ''); navAnim = 'fwd'; render() }
