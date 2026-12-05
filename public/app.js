@@ -2190,7 +2190,7 @@ document.addEventListener('click', e => {
   else if (a === 'startscout') { if (!name || b.dataset.t === US) return; flushDraft(); scTeam = b.dataset.t; loadDraft(scTeam, ''); navAnim = 'fwd'; render() }
   else if (a === 'scoutfrom') { const t = b.dataset.t; flushDraft(); mTeam = null; tab = 'scout'; ls('tab', tab); if (name && t !== US) { scTeam = t; loadDraft(t, '') } else { scTeam = ''; draft = null } render() }
   else if (a === 'donescout') { flushDraft(); scTeam = ''; draft = null; navAnim = 'back'; render() }
-  else if (a === 'resetdraft') { if (sure(b)) { draft = { ...newDraft(scTeam, draft.match), id: draft.id }; saveDraft(0); lastView = ''; render() } }
+  else if (a === 'resetdraft') { if (sure(b)) { clearTimeout(saveT); saveT = null; del('notes', draft.id); draft = { ...newDraft(scTeam, draft.match), id: draft.id }; lastView = ''; render() } }
   else if (a === 'setname') { flushDraft(); scTeam = ''; draft = null; name = b.dataset.v; ls('name', name); render(); pushSync() }
   else if (a === 'theme') { ls('theme', (ls('theme') || osTheme()) === 'dark' ? 'light' : 'dark'); applyTheme() }
   else if (a === 'rate') { // update in place so the choice eases across instead of the whole form redrawing

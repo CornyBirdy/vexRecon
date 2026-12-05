@@ -6,6 +6,9 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+### Fixed
+- **Resetting a scouting entry now removes it.** Reset used to save a blank entry, so the team stayed in the Scouted tab and still counted as scouted (and hid from scouting order). It now deletes the entry, so the team goes back to To scout.
+
 ## [1.9.0] - 2026-12-05: One Watch livestream button, Find a match by team or match number
 
 ### Changed
