@@ -111,6 +111,7 @@ nav:empty{display:none}nav svg{width:22px;height:22px;fill:none;stroke:currentCo
 
 details>summary{list-style:none;cursor:pointer}details>summary::-webkit-details-marker{display:none}details>summary h2{display:inline;margin:0}
 details>summary:after{content:"›";float:right;color:var(--ink-muted);font-size:22px;line-height:1;transform:rotate(90deg);transition:transform var(--dur-2) var(--ease)}details[open]>summary:after{transform:rotate(-90deg)}details[open]>summary{margin-bottom:10px}
+details.folding{overflow:clip}details.shutting>summary:after{transform:rotate(90deg)}
 details.sub{margin:var(--s-3) 0 0;border-top:1px solid var(--hairline);padding-top:var(--s-3)}details.sub>summary{color:var(--ink-muted);font-size:14px;font-weight:600}details.sub>summary:after{font-size:18px}
 
 #toast{position:fixed;left:var(--s-4);right:var(--s-4);bottom:calc(96px + env(safe-area-inset-bottom,0px));max-width:520px;margin:0 auto;background:var(--ink);color:var(--ground);border-radius:var(--r-md);padding:var(--s-3) var(--s-4);font-size:14px;box-shadow:var(--shadow-float);z-index:10;opacity:0;transform:translateY(10px);pointer-events:none;transition:opacity .2s,transform .2s}
@@ -133,7 +134,7 @@ table.rk{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric
 .foot{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-2);justify-content:flex-end;margin-top:var(--s-3)}
 .foot .grow{flex:1}
 input.narrow{flex:0 1 110px}
-.sheethead{display:flex;align-items:flex-start;gap:var(--s-3);margin-bottom:var(--s-1)}.sheethead h2{margin:0}
+.sheethead .place{display:block}.sheethead{display:flex;align-items:flex-start;gap:var(--s-3);margin-bottom:var(--s-1)}.sheethead h2{margin:0}
 .codeval{flex:1 1 120px;font:600 15px var(--mono);letter-spacing:.06em;background:var(--surface-sunken);border:1px solid var(--hairline);border-radius:var(--r-sm);padding:var(--s-2) var(--s-3);min-height:var(--control-h);display:flex;align-items:center;word-break:break-all}
 input[type=search]{-webkit-appearance:none;appearance:none}
 
@@ -254,7 +255,7 @@ button.sel{display:flex;align-items:center;justify-content:space-between;gap:var
 button.sel .sv{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}button.sel .sv.ph{color:var(--ink-muted)}
 button.sel .chev{transform:rotate(90deg);flex:0 0 auto}
 button.sel[aria-expanded=true]{border-color:var(--accent);outline:1px solid var(--accent)}button.sel[aria-expanded=true] .chev{transform:rotate(-90deg)}
-#menu{position:fixed;z-index:11;overflow-y:auto;overscroll-behavior:contain;background:var(--surface-raised);border:1px solid var(--border-control);border-radius:var(--r-md);box-shadow:var(--shadow-float);padding:var(--s-1);animation:pop var(--dur-1) var(--ease)}
+#menu{position:fixed;z-index:13;overflow-y:auto;overscroll-behavior:contain;background:var(--surface-raised);border:1px solid var(--border-control);border-radius:var(--r-md);box-shadow:var(--shadow-float);padding:var(--s-1);animation:pop var(--dur-1) var(--ease)}
 #menu .mi{display:block;width:100%;min-height:var(--control-h);text-align:left;font-weight:400;background:none;border:0;border-radius:var(--r-sm);padding:var(--s-2) var(--s-3);color:var(--ink);white-space:normal;overflow-wrap:anywhere}
 #menu .mi.dim{color:var(--ink-muted)}#menu .mi b{font-weight:700;font-variant-numeric:tabular-nums}
 #menu .mi:hover,#menu .mi.act{background:var(--surface-track)}
@@ -325,3 +326,57 @@ body.out #sync{display:none}
 .chip.mc .nmw small{display:block;min-height:0;overflow:hidden;font:400 12.5px/1.35 var(--font);text-overflow:ellipsis;white-space:nowrap;color:inherit}
 body.mnames .chip.mc .nmw{grid-template-rows:1fr;opacity:1;visibility:visible;transition-delay:0s}
 .vs .side{min-width:0}
+
+/* livestream: the Event home card, and the Watch button on played match cards (opens the match in VEX Match Jumper) */
+.stream .foot button{display:inline-flex;align-items:center;gap:6px}
+.stream .foot svg,.mvid svg{width:15px;height:15px;fill:currentColor;stroke:none;flex:none}
+.stream .meta{margin:0}
+.chip.live-c{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:13px;font-weight:600;color:var(--success);background:var(--success-soft);border-color:transparent}
+button.mvid{min-height:30px;padding:0 var(--s-3);font-size:13px;display:inline-flex;align-items:center;gap:5px;color:var(--accent-text)}
+.mvid svg{width:12px;height:12px}
+/* Livestream sheet: Recon's own player and the picked team's matches; the player stays in view while the list scrolls */
+.wplay{position:sticky;top:calc(-12px - env(safe-area-inset-top,0px));z-index:2;margin:0 calc(-1 * var(--s-4)) var(--s-2);padding:calc(12px + env(safe-area-inset-top,0px)) var(--s-4) var(--s-2);background:inherit} /* sticks to the very top of the sheet's scroll area (#modal's top padding), so nothing shows above it */
+.wplay iframe{display:block;width:100%;aspect-ratio:16/9;border:0;border-radius:var(--r-md);background:var(--surface-sunken)}
+.wpick{padding:var(--s-3)}.wpick .sel{width:100%}
+.wlist{display:flex;flex-direction:column;gap:var(--s-2)}
+button.wrow{display:flex;align-items:center;gap:var(--s-3);width:100%;min-height:52px;padding:var(--s-2) var(--s-3);text-align:left;border-radius:var(--r-md);font-weight:400}
+button.wrow .num{font-size:17px;min-width:64px;margin:0}
+.wteams{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;font-size:14px;line-height:1.3;font-variant-numeric:tabular-nums}.wt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wt.red{color:var(--alliance-red)}.wt.blue{color:var(--alliance-blue)}.wsc .red{color:var(--alliance-red)}.wsc .blue{color:var(--alliance-blue)}
+.wsc{font:700 15px/1 var(--font);font-variant-numeric:tabular-nums;white-space:nowrap}
+.wts{font-size:13px;font-variant-numeric:tabular-nums;min-width:52px;text-align:right}
+button.wrow.on{box-shadow:inset 0 0 0 2px var(--accent)}button.wrow.on .num{color:var(--accent-text)}
+
+/* scouting order, jobs and ASAP (Scout tab, Event home, team page) */
+.mtag.asap{background:var(--danger);border-color:var(--danger);color:var(--ground)}
+.mtag.n{background:var(--surface-raised);border-color:var(--hairline);color:var(--ink)}
+.queue .nhead button.sm,.queue .nhead .sm{padding:6px 14px;min-height:0;font-size:13px}
+.queue>p.mut{margin:0 0 var(--s-2);font-size:13.5px}
+.qrow .qn{flex:none;width:22px;text-align:center;font:600 14px var(--mono);color:var(--ink-muted)}
+.qrow .rels{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) 6px;margin-top:var(--s-1)}
+.qwhen{font-size:13px}
+.qmore{margin-top:var(--s-2)}
+.jrow .avatar{flex:none}
+.card.jobs .list{display:flex;flex-direction:column;gap:var(--s-2);margin-top:var(--s-2)}
+.jline{display:flex;align-items:center;gap:var(--s-3)}.jline .num{font:600 14px var(--mono);min-width:64px}
+.tjob{margin-top:var(--s-2)}.tjob button{flex:1}
+.tjobs{margin:var(--s-2) var(--s-1) 0;font-size:13.5px;line-height:1.7}
+.chk{display:flex;gap:var(--s-3);align-items:flex-start;margin:var(--s-3) 0 0;cursor:pointer}
+.chk input{width:20px;height:20px;min-height:0;margin:2px 0 0;flex:none;accent-color:var(--accent)}
+.chk span{display:flex;flex-direction:column;font-size:14.5px}.chk .mut{font-size:13px}
+nav button{position:relative}
+.nbadge{position:absolute;top:2px;left:calc(50% + 6px);min-width:18px;height:18px;padding:0 5px;border-radius:var(--r-pill);background:var(--accent);color:var(--on-accent);font:700 11px/18px var(--font);text-align:center}
+.nbadge.asap{background:var(--danger);color:var(--ground)}
+/* Team streams sheet */
+.tsfind{padding:var(--s-3)}.tsfind .row{flex-wrap:nowrap}.tsfind input{flex:1;min-width:0}
+.tshead{margin:var(--s-3) 2px var(--s-2);font-size:15px}.tshead .num{font-size:17px}
+.tsev>summary{align-items:flex-start}.tsev>summary h2{display:block;font-size:16px;line-height:1.3}.tsev>summary .fsub{white-space:nowrap;padding-top:2px}
+.tsmeta{font-size:13px;margin-top:2px}
+.wrow.off{display:flex;align-items:center;gap:var(--s-3);min-height:52px;padding:var(--s-2) var(--s-3);border-radius:var(--r-md);background:var(--surface-sunken)}
+.wrow.off .num{font-size:17px;min-width:64px;margin:0;color:var(--ink-muted)}
+.tsnone{cursor:default}.tsnone button{flex:0 0 auto}
+.tsmsg{margin:var(--s-2) 2px}
+.wplay[hidden]{display:none}
+.tsev>summary h2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.tsev .wrow{gap:var(--s-2);padding-left:10px;padding-right:10px}.tsev .wrow .num{min-width:40px;font-size:16px}.tsev .wts{min-width:44px}
+button.pb{display:inline-flex;align-items:center;gap:6px}button.pb svg{width:15px;height:15px;fill:currentColor;stroke:none;flex:none}

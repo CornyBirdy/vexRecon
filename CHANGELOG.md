@@ -6,6 +6,27 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-05: Scouting jobs, a scouting order, notifications, smoother motion
+
+### Added
+- **Ask a teammate to scout a team.** On the Scout tab (**Assign a team**) or a team's page (**Assign to a scout**), pick the team, who should scout it (or anyone on the team) and add a note if you like. It shows at the top of their Scout tab, with a badge on the Scout tab and a **Scouting for you** card on the Event home. It clears by itself once they save a scouting entry for that team, or they can tap **Done**. **Team scouting jobs** on the Scout tab lists every open job, and anyone can remove one.
+- **Scout ASAP.** Tick ASAP when assigning (or tap **Scout ASAP** on a team's page) and the team jumps to the top of that scout's list, or everyone's, with a red ASAP tag.
+- **Your scouting order.** The Scout tab now shows each scout which teams to scout next, in order: ASAP jobs first, then the teams in our upcoming matches, soonest match first, with our alliance partner before the opposition when one match has a few teams to scout, then any other jobs. Teams already scouted, or that another scout has as a job or dibs, are left out.
+- **Notifications.** Turn them on in Team settings → Notifications (each phone on its own). You get one when someone asks you to scout a team or flags a team ASAP, and a heads-up about 10 minutes before a team in your order plays (that one can be switched off). They arrive even when Recon is closed once the server has push keys (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, see README); otherwise, and in browsers without push, they show inside Recon. On iPhone, add Recon to the Home Screen first. **Send a test** checks it works.
+- **Hidden admin menu.** Tap the Invictus logo 11 times (welcome screen or About) to open a small admin dialog: enter the admin code and a team number, then give that team a **New code** (shown and copied) or **Remove team**. The code is never stored, and the server now blocks the admin endpoint for 10 minutes after 5 wrong codes.
+
+### Fixed
+- **Season best now loads at big events (it was missing for teams like 52111A at the Nationals).** VEX Events only allows about 100 requests a minute, and each team's season takes 3, so a 40-team event ran out part way through and the last teams showed **couldn't load**. A team's season is the same at every event, so Recon now remembers each team once it has loaded and reuses it at the next event (teams you've already seen cost nothing). When VEX Events does say "slow down", Recon waits as long as it asks ("VEX Events is busy, carrying on in 20s…") and carries on with the same teams instead of giving up on them. If one event's copy of a team still failed, its season best from another event is shown in the meantime.
+- **A team no longer shows "no skills" just because VEX Events didn't answer.** If VEX Events was busy or timed out while loading a team's season, that team used to look like it had never run skills. Failed requests are now tried again, a team that still didn't load is marked **couldn't load** instead of a plain dash, and tapping **Refresh** retries only those teams (even within 10 minutes of the last load).
+
+### Changed
+- **Skills tab: Season best / This event and the sort options are now behind a small corner button** on the card (same as Rankings), so the table starts higher up. Your picks are remembered.
+- **Rankings layouts moved into a small button.** The four layouts (Cards like VEX Events, Compact, Table, Bars) are now behind the small sliders button in the corner of the Rankings card instead of a big row in the middle. The choice is remembered on the device.
+- **Folding sections ease open and shut.** Tapping a section such as Add another event, Team settings or anything on a team's page used to make it jump open and snap shut, with everything below it jumping too. It now grows and shrinks smoothly, its content fades, and a second tap half-way turns it around. A match's notes open and close the same way. With the phone's reduce-motion setting it still just opens.
+- **Softer motion everywhere, at the same speed.** One gentler curve for all movement: things start moving smoothly instead of with a jolt, and nothing overshoots and bounces back (the sliding highlight on switches used to). The team page slides up a shorter distance. Durations are unchanged.
+- **A team's page says where it's from.** Under the team name: the school, and on the line below it the suburb or town, state and country (for example Templestowe College, then Templestowe Lower, Victoria, Australia). Season stats no longer repeats the place under its heading, which made it look like a second, different school name. Events get the place on their next update from VEX Events; until then it comes from season stats when those are loaded.
+- **Find an event opens on Coming up** instead of Our events, every time.
+
 ## [1.5.0] - 2026-11-22: Finals bracket, team page "This event", AP and SP, Rankings like VEX Events
 
 ### Added

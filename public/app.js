@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const norm = s => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
 const slug = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const APP = { name: 'Recon', version: '1.5.0' };
+const APP = { name: 'Recon', version: '1.6.0' };
 // Signed in as one team: its number is "us" everywhere. Scout names are the team's own list (Team settings).
 let US = '', NAMES = [];
 const COLS = ['events', 'teams', 'matches', 'notes', 'config', 'rankings', 'stats'];
@@ -115,8 +115,14 @@ const rec = r => r.w + '-' + r.l + '-' + r.t;
 // ---------- season stats from VEX Events (skills, season record, awards) ----------
 // Loaded by the server a few teams at a time and shared with everyone (collection 'stats', one doc per event).
 const stDoc = () => S.stats.find(s => s.eventId === ev);
-const stOf = n => { const d = stDoc(); return d && d.teams && d.teams[n] && !d.teams[n].err ? d.teams[n] : null };
+// A team's season is the same at every event, so when this event's copy failed to load (VEX Events was busy), use the one from
+// another event that did, minus the part that is about that other event.
+const stOwn = n => { const d = stDoc(), r = d && d.teams && d.teams[n]; return r && !r.err ? r : null };
+const stOther = n => { for (const d of S.stats) { if (d.eventId === ev || !d.teams) continue; const r = d.teams[n]; if (r && !r.err && !r.part) return { ...r, cur: null } } return null };
+const stOf = n => { const r = stOwn(n); return r && !(r.part && r.d == null && r.p == null) ? r : stOther(n) || r };
 const has = v => v != null;
+// VEX Events didn't answer for this team's season (or only partly): its skills are unknown, not zero
+const stMiss = n => { const d = stDoc(), r = d && d.teams && d.teams[n]; return !!r && (!!r.err || (!!r.part && r.d == null && r.p == null)) && !stOther(n) };
 const sumOf = (a, b) => has(a) || has(b) ? (a || 0) + (b || 0) : null;
 // d = driver, p = programming (autonomous), c = the two added together, a = average of c across the events they've done
 // The event's live skills (from VEX Events, refreshed with the scores) win over the season crawl, which can be hours old.
@@ -131,7 +137,7 @@ function skillOf(n, scope) {
   return { d, p, c: sumOf(d, p), a: s ? sumOf(s.dAvg, s.pAvg) : null };
 }
 function skillRows(scope, by) {
-  const rows = teams().map(t => ({ team: t.number, ...(skillOf(t.number, scope) || { d: null, p: null, c: null, a: null }) }));
+  const rows = teams().map(t => { const k = skillOf(t.number, scope); return { team: t.number, ...(k || { d: null, p: null, c: null, a: null }), miss: scope === 'season' && (!k || k.c == null) && stMiss(t.number) } });
   rows.sort((a, b) => (b[by] ?? -1) - (a[by] ?? -1) || (b.c ?? -1) - (a.c ?? -1) || a.team.localeCompare(b.team, undefined, { numeric: true }));
   return rows;
 }
@@ -145,6 +151,33 @@ const scoutedBy = t => { const m = new Map(); notes('scout', t).forEach(n => { c
 const claimOf = t => { const c = notes('claim', t)[0]; if (!c || Date.now() - c.ts > CLAIM_MS || notes('scout', t).some(n => n.by === c.by)) return null; return c };
 const claimId = t => 'c_' + ev + '_' + t;
 const myScouts = t => { const b = scoutBase(t, name); return S.notes.filter(n => n.kind === 'scout' && (n.id === b || n.id.startsWith(b + '_'))) };
+// Scouting jobs: anyone can ask a teammate (or anyone on the team) to scout a team, and can mark it ASAP. Each is an "assign" note,
+// one per team per scout. A job is done once its scout saves a scouting entry for that team after it was given (`ut` is when an
+// entry was last saved), or when they tap Done. Asking again makes a fresh job (new ts), which also notifies again.
+const jobId = (t, to) => 'a_' + ev + '_' + t + '_' + (slug(to) || 'any');
+const jobDone = a => !!a.doneAt || notes('scout', a.ref).some(n => (!a.to || n.by === a.to) && (n.ut || n.ts) >= a.ts);
+const jobs = () => notes('assign').filter(a => a.ref !== US && !jobDone(a));
+const myJobs = () => name ? jobs().filter(a => a.to === name || (!a.to && a.asap && a.by !== name)) : []; // what the Scout tab's badge counts
+const nextMatchOf = t => matches().find(m => !scored(m) && (m.red.includes(t) || m.blue.includes(t)));
+// This scout's recommended order: ASAP jobs first, then the teams in our upcoming matches (soonest match first; within a match our
+// partner before the opposition), then any other jobs for this scout or for anyone. A team in our matches is left out once someone
+// has scouted it, or while another scout has it as a job or has dibs, unless this scout was asked to do it.
+function scoutQueue() {
+  const open = jobs(), mine = open.filter(a => a.to === name || !a.to), taken = new Set(open.filter(a => a.to && a.to !== name).map(a => a.ref));
+  const jobFor = t => mine.filter(a => a.ref === t).sort((x, y) => (!!y.asap - !!x.asap) || (x.to ? -1 : 1) - (y.to ? -1 : 1) || x.ts - y.ts)[0];
+  const out = [], seen = new Set(), add = (t, o) => { if (!t || t === US || seen.has(t)) return; seen.add(t); out.push({ t, ...o }) };
+  mine.filter(a => a.asap).sort((x, y) => x.ts - y.ts).forEach(a => add(a.ref, { why: 'asap', a: jobFor(a.ref), m: nextMatchOf(a.ref) }));
+  for (const m of matches().filter(m => side(m) && !scored(m))) {
+    const us = side(m), them = us === 'red' ? 'blue' : 'red';
+    for (const [n, rel] of [...m[us].map(n => [n, 'ally']), ...m[them].map(n => [n, 'opp'])]) {
+      const a = jobFor(n), cl = claimOf(n);
+      if (!a && (scoutedBy(n).length || taken.has(n) || (cl && cl.by !== name))) continue;
+      add(n, { why: rel, a, m });
+    }
+  }
+  mine.filter(a => !a.asap).sort((x, y) => (x.to ? 0 : 1) - (y.to ? 0 : 1) || x.ts - y.ts).forEach(a => add(a.ref, { why: 'job', a: jobFor(a.ref), m: nextMatchOf(a.ref) }));
+  return out;
+}
 
 // ---------- sync ----------
 const NOTE_MS = 10000, RE_MS = 15000; // how often to check for teammates' changes / VEX Events (milliseconds)
@@ -161,6 +194,51 @@ let outbox = lsJ('outbox') || [], inflight = null, flushing = false, polling = f
 const SKU_RE = /(?<![A-Z0-9])[A-Z]{2,4}-[A-Z0-9]{2,8}-\d{2}-\d{3,7}(?![0-9])/i;
 const parseSku = t => ((String(t || '').match(SKU_RE) || [])[0] || '').toUpperCase();
 const skuOf = e => (e && e.sku) || parseSku(e && e.link);
+// ---------- Livestream ----------
+// JUMPER_ON switches the whole livestream side on or off in the app: the Livestream card and Watch live on the Event home,
+// More → Livestream and Team streams, Watch buttons on played matches, Recon's own YouTube player and the team page's
+// "Streams from all their events". It is off on main until it has been tested; the server side (webcasts, e.vods, /api/streams)
+// keeps running either way. Set it to true to bring all of it back.
+const JUMPER_ON = false;
+// e.webcast = the link VEX Events lists for the event (the server checks its Webcasts page), e.stream = a link the team pasted
+// (More → Livestream), which wins. VEX Match Jumper (jumper.robostem.org, by RoboSTEM) plays an event's YouTube or Vimeo stream
+// and jumps straight to a match in it; its links take the event code, our team and the match's VEX Events id (m.mid).
+const webUrl = u => { try { const x = new URL(String(u || '').trim()); return /^https?:$/.test(x.protocol) ? x.href : '' } catch (err) { return '' } };
+const streamOf = e => (e && (webUrl(e.stream) || webUrl(e.webcast))) || '';
+const streamName = u => { try { const x = new URL(u), h = x.hostname.replace(/^(www|m)\./, ''), ch = (x.pathname.match(/^\/(@[^/]+)/) || [])[1];
+  return (/(^|\.)(youtube\.com|youtu\.be)$/.test(h) ? 'YouTube' : /(^|\.)twitch\.tv$/.test(h) ? 'Twitch' : /(^|\.)vimeo\.com$/.test(h) ? 'Vimeo' : /(^|\.)(facebook\.com|fb\.watch)$/.test(h) ? 'Facebook' : h) + (ch ? ' · ' + decodeURIComponent(ch) : '') } catch (err) { return '' } };
+const jumpable = e => !!skuOf(e) && /^(YouTube|Vimeo)/.test(streamName(streamOf(e))); // Jumper only plays YouTube and Vimeo
+// A YouTube link to one video (not a channel) is handed to Jumper so it opens with that stream loaded: "vid" for a one-day event,
+// "vid1".."vid3" (one per day) otherwise, on today's day while the event is on (day 1 before it starts).
+const ytId = u => { try { const x = new URL(u), h = x.hostname.replace(/^(www|m)\./, ''); const id = h === 'youtu.be' ? x.pathname.slice(1) : /(^|\.)youtube\.com$/.test(h) ? (x.searchParams.get('v') || (x.pathname.match(/^\/(?:live|embed|shorts)\/([^/]+)/) || [])[1]) : ''; return /^[\w-]{11}$/.test(id || '') ? id : '' } catch (err) { return '' } };
+const evDay = d => { const [y, mo, da] = String(d).slice(0, 10).split('-').map(Number); return Date.UTC(y, mo - 1, da) / 864e5 };
+function jumperLink(sku, link, start, end, tm, mid) {
+  const q = new URLSearchParams({ sku }), id = ytId(link);
+  if (id && start) {
+    const days = end ? evDay(end) - evDay(start) + 1 : 1, n = new Date(), today = Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()) / 864e5;
+    if (days <= 1) q.set('vid', id); else { const i = Math.min(3, days, Math.max(1, today - evDay(start) + 1)); q.set('vid' + i, id) }
+  }
+  if (tm) q.set('team', tm); if (mid) q.set('match', mid);
+  return 'https://jumper.robostem.org/?' + q;
+}
+const jumperUrl = (e, m) => jumperLink(skuOf(e), streamOf(e), e.start, e.end, US, m && m.mid);
+const openOut = u => { if (u) window.open(u, '_blank', 'noopener') };
+// Recon's own match jumping, for YouTube streams. The server lists the stream's videos with the time each one actually went live
+// (e.vods, worked out for the link in e.vodsrc; see ytVods in the function), and a match sits (its start − the video's start) into
+// the video. Nothing to calibrate per stream. Without that list (a Vimeo stream, or no YouTube key on the server) the buttons
+// fall back to VEX Match Jumper.
+const LEAD = 8; // start a few seconds early so the match's start is on screen
+const vodsOf = e => (e && Array.isArray(e.vods) && e.vods.length && webUrl(e.vodsrc) === streamOf(e)) ? e.vods : [];
+function vodIn(vods, ran) { // which video a match is in, and how far into it
+  const t = Date.parse(ran || ''); if (!t) return null;
+  let best = null; for (const v of vods || []) if (t >= v.s - 120e3 && t <= (v.e || Date.now()) && (!best || v.s > best.s)) best = v;
+  return best ? { v: best.v, at: Math.max(0, Math.round((t - best.s) / 1000) - LEAD) } : null;
+}
+const vodAt = (e, m) => m ? vodIn(vodsOf(e), m.ran) : null;
+const ytEmbed = (v, at) => `https://www.youtube-nocookie.com/embed/${encodeURIComponent(v)}?enablejsapi=1&autoplay=1&playsinline=1&rel=0${at ? '&start=' + at : ''}`;
+const ytWatch = (v, at) => `https://www.youtube.com/watch?v=${encodeURIComponent(v)}${at ? '&t=' + at + 's' : ''}`;
+const hms = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0') };
+let W = { team: '', id: '', v: '', at: 0 }; // the Livestream sheet: team picked, match playing, the video and where in it
 
 async function api(path, body) {
   let r;
@@ -234,7 +312,8 @@ async function pull() {
     lastV = seq === editSeq ? d.v : -1; // something changed while downloading: fetch again next poll
     online = true; loaded = true; lastSync = Date.now();
     if (!ev && S.events.length) ev = S.events[0].id;
-    cacheState(); setStatus(); render();
+    cacheState(); setStatus(); render(); checkAlerts();
+    if (!pushAsked && !spec) pushKeyGet().then(() => pushSync()).then(() => { if (tab === 'event' && tv === 'more') render() });
   } catch (e) { if (e instanceof NetErr) { online = false; setStatus() } }
 }
 
@@ -243,7 +322,7 @@ async function poll() {
   try {
     if (outbox.length) await flush(); else if (pq.length) phFlush();
     const d = await api('/version'); online = true;
-    if (d.v !== lastV) await pull(); else { lastSync = Date.now(); setStatus() }
+    if (d.v !== lastV) await pull(); else { lastSync = Date.now(); setStatus(); checkAlerts() }
   } catch (e) { if (e instanceof NetErr) { online = false; setStatus() } }
   finally { polling = false }
 }
@@ -261,8 +340,13 @@ async function refreshStats(force) {
   const id = ev; statsBusy = true; statsMsg('Loading season stats…');
   document.querySelectorAll('[data-act=refstats]').forEach(b => { b.disabled = true });
   try {
-    for (let off = 0; ;) {
+    for (let off = 0, waits = 0; ;) {
       const d = await api('/stats', { eventId: id, offset: off, force: !!force });
+      if (d.wait) { // VEX Events allows about 100 requests a minute: wait as long as it asks, then carry on with the same teams
+        if (++waits > 12) { statsFailAt = Date.now(); statsMsg('VEX Events is busy. Tap Refresh in a minute to load the rest.'); break }
+        for (let w = Math.ceil(d.wait) + 1; w > 0; w--) { statsMsg(`VEX Events is busy, carrying on in ${w}s…` + (d.total ? ` ${off} of ${d.total} teams` : '')); await new Promise(r => setTimeout(r, 1000)) }
+        continue
+      }
       if (d.busy) { statsMsg('Someone else is loading them…'); break }
       if (d.fresh) { statsMsg('Already up to date.'); break }
       if (d.done) { statsBusy = false; await pull(); break } // not busy any more, so the re-render shows 'Updated …'
@@ -282,6 +366,110 @@ function setStatus() {
 }
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 5000) }
+
+// ---------- notifications ----------
+// Two layers. In the app: a new job for you shows a toast, the Scout tab gets a badge and the Event home a card, and a few minutes
+// before a team in your order plays you get a heads-up. Push (Web Push through the service worker): the server sends jobs, ASAP
+// requests and heads-ups for assigned teams even when Recon is closed. Push needs the server's VAPID keys and, on iPhone, Recon
+// installed to the Home Screen; without them everything still works in the app. Turned on per device in Team settings.
+const NOTIF_OK = 'Notification' in window && 'serviceWorker' in navigator, PUSH_OK = NOTIF_OK && 'PushManager' in window;
+const REMIND_MS = 10 * 60e3;
+let pushKey = null, pushActive = false, pushAsked = false, pushFail = false; // the server's VAPID key ('' = push isn't set up there; null = not asked yet)
+const notifOn = () => ls('notif') === '1' && NOTIF_OK && Notification.permission === 'granted';
+const remOn = () => ls('nrem') !== '0';
+const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+const swReg = () => 'serviceWorker' in navigator ? Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(() => r(null), 3000))]).catch(() => null) : Promise.resolve(null);
+async function notify(title, body, tag) {
+  if (!notifOn()) return;
+  const o = { body, tag, icon: '/icon-192.png', data: { url: '/?tab=scout' } }, r = await swReg();
+  if (r && r.showNotification) { try { await r.showNotification(title, o); return } catch (e) {} }
+  try { new Notification(title, o) } catch (e) {}
+}
+// A toast while Recon is on screen, a system notification while it's in the background. The same tag as the server's push, so a
+// phone that gets both shows one.
+const alertMe = (title, body, tag) => { if (document.hidden) notify(title, body, tag); else toast(title + (body ? '. ' + body : '')) };
+let seenJobs = lsJ('seenJobs'), remSent = lsJ('remSent') || [];
+function checkAlerts() {
+  if (spec || !code || !name || !loaded || !ev) return;
+  const mine = jobs().filter(a => a.by !== name && (a.to === name || !a.to)), k = a => a.id + ':' + a.ts;
+  if (!Array.isArray(seenJobs)) { seenJobs = mine.map(k); lsJ('seenJobs', seenJobs) } // first run on this phone: nothing is "new"
+  else {
+    const fresh = mine.filter(a => !seenJobs.includes(k(a)));
+    if (fresh.length) {
+      const a = fresh.sort((x, y) => !!y.asap - !!x.asap)[0];
+      alertMe(a.asap ? 'Scout ' + a.ref + ' ASAP' : 'Scout ' + a.ref, (a.by || 'Someone') + (a.to ? ' asked you' : ' asked the team') + (fresh.length > 1 ? ' (and ' + (fresh.length - 1) + ' more)' : '') + (a.note ? ': “' + a.note + '”' : ''), 'job-' + a.eventId + '-' + a.ref);
+      seenJobs = [...seenJobs, ...fresh.map(k)].slice(-300); lsJ('seenJobs', seenJobs);
+    }
+  }
+  if (!remOn()) return;
+  const now = Date.now(), due = new Map(); // match -> teams in my order playing in it soon (one alert per match)
+  scoutQueue().slice(0, 8).forEach(q => {
+    const m = q.m, at = m && !m.ran && m.sched ? new Date(m.sched).getTime() : NaN, dt = at - now;
+    if (!(dt <= REMIND_MS && dt > -5 * 60e3)) return;
+    const key = ev + '|' + q.t + '|' + m.id; if (remSent.includes(key)) return;
+    remSent = [...remSent, key].slice(-200); lsJ('remSent', remSent);
+    if (!due.has(m)) due.set(m, { dt, ts: [] }); due.get(m).ts.push(q.t);
+  });
+  due.forEach(({ dt, ts }, m) => {
+    const mins = Math.max(0, Math.round(dt / 60e3)), f = String(m.field || '').trim();
+    alertMe(m.label + (f ? (/^\d+$/.test(f) ? ' on Field ' + f : ' on ' + f) : '') + (mins ? ' in about ' + mins + ' min' : ' is starting'), 'Time to scout ' + ts.join(' and '), 'rem-' + ts[0] + '-' + m.label);
+  });
+}
+async function pushKeyGet() {
+  if (pushKey !== null || pushAsked || spec || !code) return pushKey; pushAsked = true;
+  try { pushKey = (await api('/push')).key || '' } catch (e) { pushAsked = false }
+  return pushKey;
+}
+// Make sure this phone's push subscription is on the server with the current scout name (re-sent when the name changes).
+async function pushSync(force) {
+  if (!notifOn() || !PUSH_OK || spec || !code || !name) return;
+  try {
+    const key = await pushKeyGet(); if (!key) return;
+    const r = await swReg(); if (!r || !r.pushManager) return;
+    let sub = await r.pushManager.getSubscription();
+    if (sub && ls('pushKey') && ls('pushKey') !== key) { await sub.unsubscribe().catch(() => {}); sub = null } // the server's key changed
+    if (!sub) sub = await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(key) });
+    ls('pushKey', key);
+    const sig = [sub.endpoint, team, name, remOn()].join('|');
+    if (force || ls('pushSig') !== sig) { await api('/push', { sub: sub.toJSON(), name, rem: remOn() }); ls('pushSig', sig) }
+    pushActive = true; pushFail = false;
+  } catch (e) { pushActive = false; pushFail = true; if (force) toast('Phone notifications couldn’t be set up here (' + String(e.message || e).slice(0, 80) + '). You’ll still get them while Recon is open.') }
+}
+// Forget this phone's subscription (turned off, or logging out). Takes the team and code because a log-out clears them straight after.
+async function pushForget(t, c) {
+  ls('pushSig', ''); pushActive = false;
+  try {
+    const r = await swReg(), sub = r && r.pushManager && await r.pushManager.getSubscription(); if (!sub) return;
+    fetch(API + '/push', { method: 'POST', headers: { 'content-type': 'application/json', 'x-team': t, 'x-code': c }, body: JSON.stringify({ endpoint: sub.endpoint, off: true }) }).catch(() => {});
+    await sub.unsubscribe();
+  } catch (e) {}
+}
+async function notifEnable(b) {
+  if (!NOTIF_OK) return;
+  if (b) b.disabled = true;
+  const p = await Notification.requestPermission().catch(() => 'default');
+  if (p !== 'granted') { ls('notif', ''); toast(p === 'denied' ? 'Notifications are blocked for Recon. Allow them in your browser or phone settings.' : 'Notifications stay off.'); render(); return }
+  ls('notif', '1'); await pushSync(true); render();
+  toast(pushActive ? 'Notifications are on' : 'Notifications are on while Recon is open');
+}
+async function notifTest() {
+  try {
+    const r = await swReg(), sub = pushActive && r && r.pushManager && await r.pushManager.getSubscription();
+    if (sub) { await api('/push', { endpoint: sub.endpoint, test: true }); toast('Test sent. It should arrive in a few seconds.') }
+    else { await notify('Recon notifications work', 'This is what a scouting job looks like.', 'test'); toast('Test shown') }
+  } catch (e) { toast('The test didn’t go through: ' + e.message) }
+}
+const notifHTML = () => {
+  const h = '<h3>Notifications</h3>';
+  if (!NOTIF_OK) return h + '<p class="mut">This browser can’t show notifications. New scouting jobs still show on the Scout tab and the Event home.</p>';
+  if (isIOS && !standalone()) return h + '<p class="mut">On iPhone and iPad, notifications only work once Recon is installed: tap Share, then <b>Add to Home Screen</b>, open Recon from there and turn them on here.</p>';
+  if (Notification.permission === 'denied') return h + '<p class="mut">Notifications are blocked for Recon. Allow them in your browser or phone settings, then come back here.</p>';
+  if (!notifOn()) return h + `<p class="mut">Get a notification when someone asks you to scout a team, when a team is needed ASAP, and a few minutes before a team in your scouting order plays. Just for this device${name ? ' (' + esc(name) + ')' : ''}.</p><div class="foot"><span class="grow"></span><button data-act="notifon">Turn on notifications</button></div>`;
+  const how = pushKey === '' ? 'The server isn’t set up for push yet, so they only arrive while Recon is open.' : pushActive ? 'They arrive even when Recon is closed.' : pushFail ? 'This browser couldn’t sign up for push, so they only arrive while Recon is open.' : PUSH_OK ? 'Checking…' : 'This browser only shows them while Recon is open.';
+  return h + `<p class="mut">On for <b>${esc(name || 'this device')}</b>: scouting jobs for you, ASAP requests${remOn() ? ' and match heads-ups' : ''}. ${how}</p>
+  <label class="chk"><input type="checkbox" id="n_rem" ${remOn() ? 'checked' : ''}><span><b>Heads-up before a match</b><span class="mut">About 10 minutes before a team in your scouting order plays.</span></span></label>
+  <div class="foot"><span class="grow"></span><button data-act="notiftest">Send a test</button><button class="d" data-act="notifoff">Turn off</button></div>`;
+};
 
 const EYE = '<svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
 const EYE_OFF = '<svg viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6C3.9 8.4 2 12 2 12s3.5 7 10 7c1.8 0 3.4-.5 4.7-1.3M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
@@ -335,7 +523,12 @@ function useTeam(t, info) {
   team = t; teamInfo = info || {}; ls('team', t); ls('lastTeam', t); lsJ('teamInfo', teamInfo);
 }
 
+// A tap on a notification opens Recon on the Scout tab (?tab=scout on a fresh start, a message from the service worker otherwise).
+const goTab = t => { if (!signedIn() || spec || !TABS.some(x => x[0] === t)) return; flushDraft(); mTeam = null; tab = t; ls('tab', tab); if (t === 'scout') { scTeam = ''; draft = null } render(); scrollTo({ top: 0, behavior: 'instant' }) };
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'open') { goTab(new URL(e.data.url || '/', location.href).searchParams.get('tab') || 'scout'); if (signedIn()) pull() } });
 async function init() {
+  const qt = new URLSearchParams(location.search).get('tab');
+  if (qt) { if (TABS.some(x => x[0] === qt) && !spec) { tab = qt; ls('tab', tab) } history.replaceState(null, '', location.pathname) }
   // phones signed in to the original single-team app (before Recon had teams) were all Invictus 52111A
   if (code && !team) { team = '52111A'; ls('team', team); ls('lastTeam', team) }
   const c = lsJ('cache');
@@ -362,12 +555,14 @@ let dragging = false;
 // a new view fades in, rows that moved glide to their new place (FLIP), a newly opened section slides open,
 // notes that weren't on screen before fade in, and the team sheet slides up. Nothing moves with reduce-motion on.
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+// one soft curve for everything that moves (the same as --ease in tokens.css): starts gently, most of the way there by half time, no overshoot
+const EASE = 'cubic-bezier(0.3, 0.3, 0.1, 1)';
 let lastView = '', modalShown = false, justOpened = null, seenNotes = null, renderedAt = 0, tq = '';
 const viewKey = () => [ev, tab, tab === 'event' ? tv : '', tab === 'matches' ? mf : '', tab === 'scout' ? sf : '', tab === 'scout' && draft ? draft.id : '', name ? 1 : 0].join('|');
 function flipCapture() { const m = new Map(); document.querySelectorAll('#app [data-flip]').forEach(e => m.set(e.dataset.flip, e.getBoundingClientRect().top)); return m }
 function flipPlay(m) {
   if (reduced()) return;
-  document.querySelectorAll('#app [data-flip]').forEach(e => { const t = m.get(e.dataset.flip); if (t == null) return; const dy = t - e.getBoundingClientRect().top; if (Math.abs(dy) > 1) e.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,.7,.2,1)' }) });
+  document.querySelectorAll('#app [data-flip]').forEach(e => { const t = m.get(e.dataset.flip); if (t == null) return; const dy = t - e.getBoundingClientRect().top; if (Math.abs(dy) > 1) e.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 260, easing: EASE }) });
 }
 let scrollAnim = 0;
 function easeScroll(to) {
@@ -402,7 +597,7 @@ const fresh = n => seenNotes && !seenNotes.has(n.id) ? 'fresh' : '';
 
 // A real slide: the old content is kept as a ghost that travels out while the new content travels the whole way in.
 let segClicked = null;
-const SLIDE_MS = 440, SLIDE_EASE = 'cubic-bezier(0.32, 0.72, 0, 1)', SLIDE_GAP = 16;
+const SLIDE_MS = 440, SLIDE_EASE = EASE, SLIDE_GAP = 16;
 // rect: where the old content sits; clip: the column it must stay inside while it slides (so nothing leaks into the side margins on a wide screen)
 // Only what is on screen needs to slide away, so cloning the whole old page (a long match list is hundreds of nodes) is wasted work:
 // keep the children that touch the viewport and move the start to the first of them.
@@ -429,7 +624,7 @@ function ghostGo(g, dir, d) {
 const slideIn = (el, dir, d) => el.animate([{ transform: `translateX(${dir * d}px)` }, { transform: 'none' }], { duration: SLIDE_MS, easing: SLIDE_EASE, fill: 'backwards' });
 
 // Segmented controls: one highlight that glides to the chosen item, and the content under it slides the way you went.
-const SEG_SLIDE = new Set(['rkview', 'mfilter', 'sfilter', 'tview', 'sksope', 'ebscope', 'wmode']);
+const SEG_SLIDE = new Set(['mfilter', 'sfilter', 'tview', 'sksope', 'ebscope', 'wmode']);
 const segBtns = s => [...s.querySelectorAll(':scope > button')];
 function segSnap() {
   const m = {};
@@ -443,7 +638,7 @@ function segPlace(snap, ghost) {
     let p = s.querySelector(':scope > .segpill'); if (!p) { p = document.createElement('i'); p.className = 'segpill'; s.appendChild(p) }
     const l = b.offsetLeft, w = b.offsetWidth; p.style.width = w + 'px'; p.style.transform = `translateX(${l}px)`; s.classList.add('pilled');
     const from = snap && snap[s.dataset.seg]; if (!from || from.i === i || reduced()) return;
-    p.animate([{ width: from.w + 'px', transform: `translateX(${from.l}px)` }, { width: w + 'px', transform: `translateX(${l}px)` }], { duration: 440, easing: 'cubic-bezier(0.34, 1.4, 0.64, 1)' });
+    p.animate([{ width: from.w + 'px', transform: `translateX(${from.l}px)` }, { width: w + 'px', transform: `translateX(${l}px)` }], { duration: 440, easing: EASE });
     if (!SEG_SLIDE.has(s.dataset.seg)) return;
     const dir = i > from.i ? 1 : -1, d = slideDist(s.getBoundingClientRect().width); let n = s.nextElementSibling, k = 0;
     if (ghost && ghost.dataset.seg === s.dataset.seg) ghostGo(ghost, dir, d);
@@ -470,6 +665,8 @@ function render() {
   if (!nav.children.length) nav.innerHTML = tabsFor().map(t => `<button data-act="tab" data-v="${t[0]}">${t[1]}<span>${t[2]}</span></button>`).join('');
   nav.querySelectorAll('button').forEach(b => { const on = b.dataset.v === tab; b.classList.toggle('on', on); b.setAttribute('aria-current', on ? 'page' : 'false') });
   let pill = nav.querySelector('.navpill'); if (!pill) { pill = document.createElement('i'); pill.className = 'navpill'; nav.prepend(pill) }
+  const scb = nav.querySelector('[data-v="scout"]'); // the Scout tab's badge: scouting jobs for this scout
+  if (scb) { const js = spec ? [] : myJobs(); let bd = scb.querySelector('.nbadge'); if (js.length) { if (!bd) { bd = document.createElement('b'); bd.className = 'nbadge'; scb.appendChild(bd) } bd.textContent = js.length; bd.classList.toggle('asap', js.some(a => a.asap)); scb.setAttribute('aria-label', 'Scout, ' + js.length + (js.length === 1 ? ' job' : ' jobs') + ' for you') } else { if (bd) bd.remove(); scb.removeAttribute('aria-label') } }
   const onb = nav.querySelector('button.on'); if (onb) { pill.style.width = onb.offsetWidth + 'px'; pill.style.transform = `translateX(${onb.offsetLeft}px)`; pill.style.opacity = 1 }
   const key = viewKey(), same = key === lastView, before = same ? flipCapture() : null, y = scrollY, sb = segSnap();
   const keepScroll = same || navAnim === 'seg' || (segClicked && SEG_SLIDE.has(segClicked)), oldH = document.documentElement.scrollHeight;
@@ -498,9 +695,10 @@ function render() {
   if (keepScroll && !reduced()) { void document.documentElement.scrollHeight; if (Math.abs(scrollY - y) > 1) scrollTo({ top: y, behavior: 'instant' }) }
   if (ghost && ghost.dataset.seg && !ghost.getAnimations().length) ghost.remove();
   if (!same) for (const k in lastCounts) delete lastCounts[k];
+  if (justOpened && !reduced()) { const mx = $('#app .mx.reveal'); if (mx) growFold(mx, true) }
   lastView = key; justOpened = null; countUp();
   const md = $('#modal');
-  $('#mbody').innerHTML = mTeam === ':about' ? vAbout() : mTeam === ':changes' ? vChanges() : mTeam ? vTeam(mTeam) : '';
+  if (mTeam === ':watch') watchPaint(); else if (mTeam === ':streams') tsPaint(); else $('#mbody').innerHTML = mTeam === ':about' ? vAbout() : mTeam === ':changes' ? vChanges() : mTeam ? vTeam(mTeam) : '';
   if (mTeam && !modalShown) { md.style.display = 'block'; if (!reduced()) replay(md, 'opening') }
   else if (!mTeam) md.style.display = 'none';
   modalShown = !!mTeam;
@@ -527,6 +725,39 @@ document.addEventListener('toggle', e => {
   if (d.open && was !== true && performance.now() - renderedAt > 60 && !reduced()) replay(d, 'reveal');
   if (d.open) { ebKick(); segPlace() }
 }, true);
+// Folded sections ease open and shut instead of jumping: the box grows or shrinks to its new height while what's below
+// follows it, and the content fades. A second tap mid-way turns it around from where it is. Reduce-motion: it just toggles.
+const FOLD_MS = 300;
+function foldTo(d, opening) {
+  const s = d.querySelector(':scope > summary'); if (!s) return;
+  const from = d.getBoundingClientRect().height; // mid-animation this is the height it has got to
+  if (d._fold) { const o = d._fold; d._fold = null; o.cancel() }
+  const cs = getComputedStyle(d), shut = s.getBoundingClientRect().height + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
+  d.classList.add('folding'); d.classList.toggle('shutting', !opening); d._opening = opening;
+  if (opening) d.open = true; else dState[d.id] = false; // a redraw half-way through closing keeps it shut
+  const to = opening ? d.getBoundingClientRect().height : shut, body = [...d.children].filter(c => c !== s);
+  body.forEach(c => c.getAnimations().forEach(x => x.cancel()));
+  const a = d.animate([{ height: from + 'px' }, { height: to + 'px' }], { duration: FOLD_MS, easing: EASE, fill: 'forwards' });
+  d._fold = a;
+  body.forEach(c => c.animate(opening ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 1 }, { opacity: 0 }], { duration: opening ? FOLD_MS : FOLD_MS * .6, easing: 'ease-out', fill: 'forwards' }));
+  const end = () => { if (d._fold !== a) return; d._fold = null; if (!opening) d.open = false; d.classList.remove('folding', 'shutting'); body.forEach(c => c.getAnimations().forEach(x => x.cancel())); a.cancel() };
+  a.onfinish = end;
+}
+document.addEventListener('click', e => {
+  const s = e.target.closest('summary'), d = s && s.parentElement;
+  if (!d || d.tagName !== 'DETAILS' || d.querySelector(':scope > summary') !== s || reduced()) return;
+  e.preventDefault(); foldTo(d, d._fold ? !d._opening : !d.open);
+}, true);
+// A panel that isn't a <details> (filters, a match's notes) eases open and shut the same way (height + padding + fade).
+// Closing keeps its end state ('forwards') so it doesn't spring back to full height for a frame before it's removed.
+function growFold(el, opening, done) {
+  // flow-root while it moves, so a child's top margin stays inside the box being measured and clipped (no jump at the end)
+  const cs = getComputedStyle(el); if (cs.display === 'block') el.style.display = 'flow-root';
+  const k = { height: el.offsetHeight + 'px', paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom, marginTop: cs.marginTop, opacity: 1 }, z = { height: '0px', paddingTop: '0px', paddingBottom: '0px', marginTop: '0px', opacity: 0 };
+  el.style.overflow = 'hidden';
+  const an = el.animate(opening ? [z, k] : [k, z], { duration: FOLD_MS, easing: EASE, fill: opening ? 'none' : 'forwards' });
+  an.onfinish = () => { el.style.overflow = ''; el.style.display = ''; if (done) done() };
+}
 
 // Note boxes: one line until you tap in; "Add" lights up once there's text. Half-typed notes survive re-renders.
 const drafts = {};
@@ -541,6 +772,7 @@ const nameChips = () => NAMES.map(n => `<button class="chip ${name === n ? 'on' 
 const empty = msg => `<p class="mut empty">${msg}</p>`;
 
 const IC_REFRESH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.2L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.5 4.2l1.5-1.7M20 20v-4.5h-4.5"/></svg>';
+const IC_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
 const IC_OUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
 // the event picker lives in the header so it is there on every tab; Update and Event page sit beside it
 function evBar() {
@@ -569,10 +801,19 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
   <h3>Spectators</h3><p class="mut">${SPEC_ON ? 'Anyone who knows your team number can watch your event (matches, rankings, skills) in view-only Spectator mode. They never see your scouting notes, scout names or picklist.' : 'Spectator mode is off: nobody can watch your team without the team code.'}</p><div class="foot"><span class="grow"></span><button data-act="specset" data-v="${SPEC_ON ? 0 : 1}">${SPEC_ON ? 'Turn spectators off' : 'Allow spectators'}</button></div>
   <h3>Scouts</h3><div class="scouts">${NAMES.map(n => `<div class="srow"><span class="avatar">${esc((n[0] || '?').toUpperCase())}</span><span class="grow">${esc(n)}${n === name ? ' <span class="mut">(you)</span>' : ''}</span><button class="d" data-act="delname" data-v="${esc(n)}">Remove</button></div>`).join('') || '<p class="mut">Names show up here as people join.</p>'}</div>
   <div class="row"><input id="newscout" placeholder="Add a scout" autocomplete="off" aria-label="Add a scout"><button data-act="addscout">Add</button></div>
+  ${notifHTML()}
   ${installRow()}
   <div class="foot"><span class="grow"></span><button class="d" data-act="logout">Log out</button></div></details>`;
 // What's new, in plain words (the full history is CHANGELOG.md). Newest first; add a line here when something users will notice changes.
 const CHANGES = [
+  ['1.6.0', [
+    'Ask a teammate to scout a team from the Scout tab or a team’s page, with a note, and flag a team as Scout ASAP. Jobs show at the top of their Scout tab and clear once they scout it.',
+    'Your scouting order: the Scout tab shows which teams to scout next, ASAP jobs first, then the teams in our upcoming matches.',
+    'Notifications (Team settings → Notifications) for new jobs and ASAP requests, and a heads-up about 10 minutes before a team in your order plays.',
+    'Season best loads at big events: Recon remembers each team’s season, waits out VEX Events when it is busy, and marks a team that couldn’t load instead of showing no skills.',
+    'The Skills and Rankings options are behind a small corner button, so the lists start higher up.',
+    'Folding sections ease open and shut, and all motion is softer at the same speed.',
+    'A team’s page shows its school and, on the next line, where it’s from. Find an event opens on Coming up.']],
   ['1.5.0', [
     'When the finals bracket is out, a notice on the Matches tab opens the whole bracket, with arrows from each matchup to the one its winner plays next.',
     'Every team’s page has a This event section: rank, record, win points with AP and SP, skills, and an Advanced stats fold-out (OPR, DPR, CCWM).',
@@ -718,9 +959,164 @@ function vHome() {
     nx = `<div class="card next tap" data-act="gomatch" data-id="${esc(next.id)}" role="button" tabindex="0" aria-label="Open ${esc(next.label)}"><div class="nhead"><h2>Next match</h2><span class="chip warn">${esc(next.label)} · ${away <= 0 ? 'up next' : 'in ' + away + (away === 1 ? ' match' : ' matches')}</span></div>
     ${whenRow(next)}<div class="vs">${sides.map(([c, l, arr, col]) => `<div class="side ${c} ${s === col ? 'mine' : ''}"><span>${l}</span>${chips(next, arr)}</div>`).join('')}</div></div>`;
   }
+  const jh = jobsHome(), jTop = myJobs().some(a => a.asap); // ASAP jobs go above everything else
   return `<div class="home"><div class="greet"><div><p class="live ${stat.cls}">${stat.html}</p><h1>${spec ? esc(teamInfo.name || US) : esc(name || US)}${!spec && name ? ' <button class="link namechg" data-act="setname" data-v="">Change</button>' : ''}</h1></div></div>
-  <section class="panel"><div class="phead"><h2>Event overview</h2></div>${rankStat(st, me, ts)}${recStat(ours)}</section>
-  ${nx}${AGENDA_ON ? agendaCard(e) : ''}</div>`;
+  ${jTop ? jh : ''}<section class="panel"><div class="phead"><h2>Event overview</h2></div>${rankStat(st, me, ts)}${recStat(ours)}</section>
+  ${jTop ? '' : jh}${nx}${streamCard(e, stat)}${AGENDA_ON ? agendaCard(e) : ''}</div>`;
+}
+
+// Livestream card on the Event home, only when the event has a stream (listed on VEX Events or pasted by the team).
+function streamCard(e, stat) {
+  const u = JUMPER_ON && streamOf(e); if (!u) return '';
+  const live = stat.cls === 'now', mine = !!webUrl(e.stream), own = vodsOf(e).length > 0;
+  return `<div class="card stream"><div class="nhead"><h2>Livestream</h2>${live ? '<span class="chip live-c"><span class="livedot"></span>Live now</span>' : ''}</div>
+  <p class="mut meta">${esc(streamName(u))} · ${mine ? (spec ? 'added by ' + esc(US) : 'added by your team') : 'listed on VEX Events'}</p>
+  <div class="foot">${own ? '<button data-act="wopen">Find a match</button>' : jumpable(e) ? '<button data-act="jumper">Find a match</button>' : ''}<button class="p" data-act="watch">${IC_PLAY}${live ? 'Watch live' : 'Watch'}</button></div>
+  ${own ? '<p class="mut hint">Find a match plays the stream here and skips straight to any team’s matches.</p>' : jumpable(e) ? '<p class="mut hint">Find a match opens the stream in VEX Match Jumper (by RoboSTEM), which skips straight to any match.</p>' : ''}</div>`;
+}
+
+// The Livestream sheet: Recon's own player, a team picker and that team's matches; tapping one jumps the video straight to it.
+// render() runs every few seconds as data syncs, so the player is built once and only the list below it is redrawn (and only
+// when it changed), or the video would restart.
+function watchMatch(m, fromCard) {
+  const j = vodAt(evObj(), m); if (!j) return;
+  if (fromCard || !W.team || !(m.red.includes(W.team) || m.blue.includes(W.team))) W.team = m.red.includes(US) || m.blue.includes(US) ? US : (W.team && (m.red.includes(W.team) || m.blue.includes(W.team))) ? W.team : '';
+  W.id = m.id;
+  if (mTeam === ':watch') wPlay(j.v, j.at); else { W.v = j.v; W.at = j.at; mTeam = ':watch' }
+  render();
+}
+function wPlay(v, at) { const f = document.querySelector('#wplay iframe'); W.v = v; W.at = at; if (f) ytSeek(f, v, at) }
+// YouTube embeds take commands by postMessage when enablejsapi=1: seek the same video, or load another one
+function ytSeek(f, v, at) {
+  if (f.dataset.v === v) { const cmd = (func, args) => f.contentWindow && f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), '*'); cmd('seekTo', [at, true]); cmd('playVideo', []) }
+  else { f.src = ytEmbed(v, at); f.dataset.v = v }
+}
+function watchPaint() {
+  const mb = $('#mbody'), e = evObj();
+  if (!e || !vodsOf(e).length) { mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2></div><button data-act="close">Close</button></div><div class="card"><p class="mut">This event’s stream can’t be played here any more.</p></div>`; return }
+  let box = $('#wplay');
+  if (!box) {
+    mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2><div class="mut">${esc(streamName(streamOf(e)))}</div></div><button data-act="close">Close</button></div><div class="wplay" id="wplay"></div><div id="wrest"></div>`;
+    box = $('#wplay');
+  }
+  if (W.v && !box.querySelector('iframe')) box.innerHTML = `<iframe src="${esc(ytEmbed(W.v, W.at))}" data-v="${esc(W.v)}" title="Event livestream" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+  const rest = $('#wrest'), h = vWatchRest(e);
+  if (rest.dataset.h !== h) { rest.innerHTML = h; rest.dataset.h = h }
+}
+function vWatchRest(e) {
+  const tm = W.team, all = matches(), list = all.filter(m => !tm || m.red.includes(tm) || m.blue.includes(tm));
+  const ok = list.map(m => [m, vodAt(e, m)]).filter(x => x[1]), missing = list.length - ok.length;
+  const tl = (arr, col) => `<span class="wt ${col}">${arr.map(t => t === tm ? `<b>${esc(t)}</b>` : esc(t)).join(' ')}</span>`;
+  const row = ([m, j]) => `<button type="button" class="wrow ${W.id === m.id ? 'on' : ''}" data-act="wgo" data-id="${esc(m.id)}" aria-current="${W.id === m.id}"><span class="num">${esc(m.label)}</span><span class="wteams">${tl(m.red, 'red')}${tl(m.blue, 'blue')}</span>${scored(m) ? `<span class="wsc"><span class="red">${m.rs}</span>–<span class="blue">${m.bs}</span></span>` : ''}<span class="wts mut">${hms(j.at + LEAD)}</span></button>`;
+  const who = tm ? esc(tm) + '’s' : 'the';
+  return `<div class="card wpick">${dd('wteam', tm, [['', 'All teams'], ...teams().map(t => [t.number, t.number + (t.name ? ' · ' + t.name : '')])], { value: tm, label: 'Team to show matches for' })}</div>
+  ${ok.length ? `<div class="wlist">${ok.map(row).join('')}</div>` : `<div class="card"><p class="mut">None of ${who} matches are in the stream yet. They show up here once they’ve been played.</p></div>`}
+  ${ok.length && missing ? `<p class="mut hint">${missing} more of ${who} matches ${missing === 1 ? 'hasn’t' : 'haven’t'} been played yet or ${missing === 1 ? 'isn’t' : 'aren’t'} in the stream.</p>` : ''}
+  <div class="foot">${tm ? `<button data-act="tsopen" data-t="${esc(tm)}">${esc(tm)} at other events</button>` : ''}<button data-act="wyt">Open on YouTube</button>${jumpable(e) ? '<button data-act="jumper">VEX Match Jumper</button>' : ''}</div>
+  <p class="mut hint">Recon works out where each match is from when it started on VEX Events and when the stream went live on YouTube. If the stream dropped out partway through a day, matches after the gap can start a little late.</p>`;
+}
+
+// Team streams: type a team number and Recon finds every event it entered this season, each event's stream, and the team's matches
+// in it. YouTube streams play here and jump straight to a match (like the Livestream sheet); Vimeo streams, or YouTube without the
+// server's key, open VEX Match Jumper at that match. The server answers one event at a time, so the list fills in as it goes and
+// waits whenever VEX Events asks it to slow down. Built once like the Livestream sheet so the video doesn't restart on a redraw.
+let TS = { team: '', run: 0, busy: false, msg: '', err: '', info: null, evs: [], got: {}, yt: true, v: '', at: 0, on: '' };
+const tsCard = () => !JUMPER_ON ? '' : `<div class="card"><h2>Team streams</h2><p class="mut">Type a team number to find every livestream of it playing this season, and jump straight to each of its matches.</p><div class="foot"><button class="pb" data-act="tsopen" data-t="">${IC_PLAY}Find a team’s streams</button></div></div>`;
+// VEX Events names repeat the program and game ("… | VEX V5 Robotics Competition™ (HS): Override™ Tournament @ Venue"): keep the part people say
+const tsName = n => String(n || '').replace(/VEX V5 Robotics Competition(™)?( -)?\s*(\((HS|MS|Blended|High School|Middle School)\))?:?/gi, ' ').replace(/[\w-]+™\s*(Tournament)?/g, ' ').replace(/\s*[|:]\s*(?=[|@(]|$)/g, ' ').replace(/^\s*[|:-]\s*|\s*[|:-]\s*$/g, '').replace(/\s{2,}/g, ' ').trim() || String(n || '');
+const tsKind = u => /^(YouTube|Vimeo)/.test(streamName(u)) ? streamName(u).split(' ')[0] : u ? 'other' : '';
+const tsStarted = e => Date.parse(String(e.start || '').slice(0, 10) + 'T00:00:00') <= Date.now() + 12 * 3600e3;
+function tsOpen(num) {
+  mTeam = ':streams'; render();
+  if (num && (num !== TS.team || !TS.evs.length)) tsFind(num);
+  else if (!num) setTimeout(() => { const i = $('#tsin'); if (i) { i.value = TS.team; i.focus() } }, 50);
+}
+const tsDraw = () => { if (mTeam === ':streams') tsPaint() };
+async function tsCall(run, body) { // asks again after any wait VEX Events gives; null if a newer search took over
+  for (;;) {
+    const d = await api('/streams', body); if (run !== TS.run) return null;
+    if (!d.wait) return d;
+    for (let w = Math.ceil(d.wait) + 1; w > 0; w--) { if (run !== TS.run) return null; TS.msg = `VEX Events is busy, carrying on in ${w}s…`; tsDraw(); await new Promise(r => setTimeout(r, 1000)) }
+  }
+}
+async function tsFind(num, force) {
+  const run = ++TS.run;
+  TS = { ...TS, team: num, run, busy: true, msg: 'Finding ' + num + '’s events…', err: '', info: null, evs: [], got: {}, on: '' };
+  const i = $('#tsin'); if (i) i.value = num;
+  tsDraw();
+  try {
+    const d = await tsCall(run, { team: num, force: !!force }); if (!d) return;
+    TS.info = d.team; TS.evs = d.events || []; TS.yt = d.yt !== false;
+    const todo = TS.evs.filter(e => tsStarted(e) && /^(YouTube|Vimeo)$/.test(tsKind(e.link)));
+    for (const e of todo) TS.got[e.sku] = { wait: true };
+    for (let k = 0; k < todo.length; k++) {
+      const e = todo[k]; TS.msg = `Looking through ${todo.length === 1 ? 'the event' : 'event ' + (k + 1) + ' of ' + todo.length}…`; tsDraw();
+      try { const g = await tsCall(run, { team: num, sku: e.sku }); if (!g) return; TS.got[e.sku] = g }
+      catch (err) { if (run !== TS.run) return; TS.got[e.sku] = { err: err.message || 'Couldn’t load this event' } }
+    }
+  } catch (err) { if (run !== TS.run) return; TS.err = err.message || 'Couldn’t reach Recon. Check your connection and try again.' }
+  if (run !== TS.run) return;
+  TS.busy = false; TS.msg = ''; tsDraw();
+}
+function tsGo(sku, mid) {
+  const e = TS.evs.find(x => x.sku === sku), g = TS.got[sku], m = g && g.matches && g.matches.find(x => String(x.mid) === String(mid)); if (!e || !m) return;
+  const j = vodIn(g.vods, m.ran);
+  if (!j) { openOut(jumperLink(sku, e.link, e.start, e.end, TS.team, m.mid)); return }
+  TS.on = sku + ':' + mid; TS.v = j.v; TS.at = j.at;
+  const f = document.querySelector('#tsplay iframe'); if (f) ytSeek(f, j.v, j.at);
+  tsPaint();
+}
+function tsPaint() {
+  const mb = $('#mbody');
+  let box = $('#tsplay');
+  if (!box) {
+    mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Team streams</h2><div class="mut">Every stream of a team playing this season</div></div><button data-act="close">Close</button></div>
+    <div class="card tsfind"><div class="row"><input id="tsin" value="${esc(TS.team)}" placeholder="Team number e.g. 52111A" aria-label="Team number" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search"><button class="p" data-act="tsfind">Find</button></div></div>
+    <div class="wplay" id="tsplay" hidden></div><div id="tsrest"></div>`;
+    box = $('#tsplay');
+  }
+  if (TS.v && !box.querySelector('iframe')) { box.hidden = false; box.innerHTML = `<iframe src="${esc(ytEmbed(TS.v, TS.at))}" data-v="${esc(TS.v)}" title="Team livestream" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>` }
+  const rest = $('#tsrest'), h = vTsRest();
+  if (rest.dataset.h !== h) { rest.innerHTML = h; rest.dataset.h = h }
+}
+function vTsRest() {
+  const tm = TS.team, st = TS.msg ? `<p class="mut hint tsmsg" role="status">${esc(TS.msg)}</p>` : '';
+  if (TS.err) return `<div class="card"><p class="err">${esc(TS.err)}</p></div>`;
+  if (!TS.info) return TS.busy ? st : `<p class="mut hint">Recon looks up every event the team entered this season on VEX Events, finds each event’s livestream, and lists the team’s matches. YouTube streams play right here and skip straight to the match.</p>`;
+  const evs = TS.evs, withStream = evs.filter(e => e.link), none = evs.filter(e => !e.link);
+  const tl = (arr, col) => `<span class="wt ${col}">${arr.map(t => t === tm ? `<b>${esc(t)}</b>` : esc(t)).join(' ')}</span>`;
+  const when = e => ebDates(e.start, e.end);
+  const evCard = e => {
+    const g = TS.got[e.sku], kind = tsKind(e.link), src = esc(streamName(e.link)) + (e.own ? ' · added by your team' : ''), id = 'd-ts-' + e.sku;
+    const page = `<button class="pb" data-act="tsout" data-u="${esc(e.link)}">${IC_PLAY}Open stream</button>`;
+    let body = '', sub = '', open = false;
+    if (!tsStarted(e)) { sub = 'Coming up'; body = `<p class="mut">Starts ${esc(when(e))}. Its matches show up here once they’ve been played.</p><div class="foot">${page}</div>` }
+    else if (kind === 'other') { sub = src; body = `<p class="mut">Recon can only jump to matches in YouTube and Vimeo streams.</p><div class="foot">${page}</div>` }
+    else if (!g || g.wait) { sub = 'Looking…'; body = '<p class="mut">Finding the matches…</p>' }
+    else if (g.err) { sub = 'Couldn’t load'; body = `<p class="err">${esc(g.err)}</p><div class="foot">${page}</div>` }
+    else {
+      const ms = g.matches || [], played = ms.filter(m => m.ran || m.rs != null), rows = played.map(m => [m, vodIn(g.vods, m.ran)]);
+      const ours = rows.filter(x => x[1]).length, jumper = kind === 'Vimeo' || !TS.yt || (kind === 'YouTube' && g.ytok === false);
+      const left = ms.length - played.length;
+      sub = played.length ? played.length + (played.length === 1 ? ' match' : ' matches') : 'No matches';
+      open = played.length > 0;
+      const row = ([m, j]) => j || jumper ? `<button type="button" class="wrow ${TS.on === e.sku + ':' + m.mid ? 'on' : ''}" data-act="tsgo" data-sku="${esc(e.sku)}" data-mid="${esc(String(m.mid))}"><span class="num">${esc(m.label)}</span><span class="wteams">${tl(m.red, 'red')}${tl(m.blue, 'blue')}</span>${m.rs != null ? `<span class="wsc"><span class="red">${m.rs}</span>–<span class="blue">${m.bs}</span></span>` : ''}<span class="wts mut">${j ? hms(j.at + LEAD) : 'Jumper ↗'}</span></button>`
+        : `<div class="wrow off"><span class="num">${esc(m.label)}</span><span class="wteams">${tl(m.red, 'red')}${tl(m.blue, 'blue')}</span>${m.rs != null ? `<span class="wsc"><span class="red">${m.rs}</span>–<span class="blue">${m.bs}</span></span>` : ''}<span class="wts mut">Not in stream</span></div>`;
+      const note = !played.length ? `<p class="mut">${ms.length ? 'None of its matches have been played yet.' : 'VEX Events has no matches for ' + esc(tm) + ' here (a skills-only entry, or the schedule isn’t out yet).'}</p>`
+        : jumper ? `<p class="mut hint">${kind === 'Vimeo' ? 'Vimeo streams open in VEX Match Jumper (by RoboSTEM), which skips to the match.' : 'These open in VEX Match Jumper (by RoboSTEM), which skips to the match.'}</p>`
+        : !ours ? '<p class="mut hint">Recon couldn’t find these matches in the stream’s YouTube videos. The stream may have been a different channel, or the videos were taken down.</p>'
+        : ours < played.length ? `<p class="mut hint">${played.length - ours} of these ${played.length - ours === 1 ? 'isn’t' : 'aren’t'} in the stream’s videos (a gap in the stream, or another field’s stream).</p>` : '';
+      body = `${played.length ? `<div class="wlist">${rows.map(row).join('')}</div>` : ''}${note}${left && played.length ? `<p class="mut hint">${left} more ${left === 1 ? 'hasn’t' : 'haven’t'} been played yet.</p>` : ''}<div class="foot">${page}</div>`;
+    }
+    return `<details class="card fold tsev" id="${id}" ${det(id, open)}><summary><div class="grow"><h2 title="${esc(e.name)}">${esc(tsName(e.name))}</h2><div class="mut tsmeta">${esc(when(e))} · ${src}</div></div>${sub ? `<span class="mut fsub">${esc(sub)}</span>` : ''}</summary>${body}</details>`;
+  };
+  const head = `<div class="tshead"><span class="num">${esc(TS.info.number)}</span> <b>${esc(TS.info.name)}</b>${TS.info.org ? `<span class="mut"> · ${esc(TS.info.org)}</span>` : ''}</div>`;
+  if (!evs.length) return head + st + `<div class="card"><p class="mut">${esc(tm)} hasn’t entered any VEX V5 events this season.</p></div>`;
+  const noneCard = none.length ? `<details class="card fold" id="d-ts-none" ${det('d-ts-none', !withStream.length)}><summary><h2>No stream found</h2><span class="mut fsub">${none.length} ${none.length === 1 ? 'event' : 'events'}</span></summary>
+    <p class="mut">VEX Events doesn’t list a stream for ${none.length === 1 ? 'this event' : 'these events'}. VEX Match Jumper keeps its own list of some events’ streams, so it’s worth a try.</p>
+    <div class="list">${none.map(e => `<div class="trow tsnone"><div class="grow"><div title="${esc(e.name)}">${esc(tsName(e.name))}</div><div class="mut">${esc(when(e))}</div></div><button data-act="tsout" data-u="${esc(jumperLink(e.sku, '', '', '', tm, ''))}" aria-label="Try ${esc(e.name)} in VEX Match Jumper">Jumper ↗</button></div>`).join('')}</div></details>` : '';
+  const ytNote = !TS.yt && withStream.some(e => tsKind(e.link) === 'YouTube') ? '<p class="mut hint">Playing streams here needs a YouTube key on the Recon server, so for now the matches open in VEX Match Jumper.</p>' : '';
+  return head + st + ytNote + withStream.map(evCard).join('') + noneCard + `<p class="mut hint">Streams come from the VEX Events Webcasts page. Recon works out where each match is from when it started on VEX Events and when the stream went live.</p>`;
 }
 
 function vEvent() {
@@ -741,13 +1137,26 @@ const vWatch = () => `<div class="card"><h2>Spectator mode</h2><p class="mut met
   <p class="mut fine quiet"><button class="link" data-act="about">About Recon</button> · <button class="link" data-act="changes">What’s new</button></p>`;
 function vMore() {
   const e = evObj(), sku = skuOf(e);
-  if (spec) return vWatch();
+  if (spec) return vWatch() + tsCard();
   return `<div class="card"><h2>Event notes</h2>${noteBox('event', '', '', 'Anything about this event…')}</div>
   <details class="card" id="d-more" ${det('d-more', false)}><summary><h2>Add another event</h2></summary><h3>Find an event</h3>${ebHTML()}<h3>Or paste an event code or link</h3>${importForm('')}<h3>Or create one by hand</h3>${manualForm()}</details>
+  ${streamFold(e, sku)}
+  ${tsCard()}
   ${sku ? '' : `<details class="card" id="d-link" ${det('d-link', false)}><summary><h2>Event link</h2></summary><input id="evlink" value="${esc(e.link || '')}" placeholder="Paste the VEX event link here" aria-label="Event link"></details>`}
   ${settingsCard()}
   <p class="mut fine quiet"><button class="link" data-act="about">About Recon</button> · <button class="link" data-act="changes">What’s new</button></p>
   <div class="foot"><button class="d" data-act="delev">Delete this event and all its notes</button></div>`;
+}
+
+function streamFold(e, sku) {
+  if (!JUMPER_ON) return '';
+  const listed = webUrl(e.webcast), mine = webUrl(e.stream);
+  const said = listed ? `<p class="mut">VEX Events lists this stream: <a href="${esc(listed)}" target="_blank" rel="noopener">${esc(streamName(listed))}</a>. Paste another link below to show that one instead.</p>`
+    : sku ? '<p class="mut">VEX Events doesn’t list a stream for this event yet (Recon checks every 15 minutes). If you know where it’s streamed, paste the link and everyone on the team, and spectators, get a Watch button on the Event home.</p>'
+    : '<p class="mut">Paste the link to the event’s stream and everyone on the team, and spectators, get a Watch button on the Event home.</p>';
+  return `<details class="card fold" id="d-stream" ${det('d-stream', false)}><summary><h2>Livestream</h2>${streamOf(e) ? `<span class="mut fsub">${esc(streamName(streamOf(e)))}</span>` : ''}</summary>${said}
+  <input id="evstream" type="url" inputmode="url" value="${esc(e.stream || '')}" placeholder="${listed ? 'Another stream link (optional)' : 'YouTube, Twitch or other stream link'}" aria-label="Livestream link" autocomplete="off" spellcheck="false">
+  <p class="mut hint" id="streammsg" role="status">${mine && listed ? 'Showing your link instead of the VEX Events one. Clear the box to go back.' : ''}</p></details>`;
 }
 
 // Teams: search + one row per team with the numbers people ask about most (rank, skills, OPR).
@@ -765,6 +1174,9 @@ function vTeamList() {
 // Rankings. Four layouts to try (the Layout row is temporary, so the best one can be kept): "vex" = like the VEX Events app, "compact" = dense text
 // lines, "table" = one row per team with every number, "bars" = the numbers as small bars you can compare at a glance.
 let rkv = ls('rkv') || 'vex';
+// people pick a layout once, so it sits behind a small button in the card's corner (remembered on this device)
+const RK_LAYOUTS = [['vex', 'Cards (like VEX Events)'], ['compact', 'Compact'], ['table', 'Table'], ['bars', 'Bars']];
+const IC_LAYOUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>';
 function vRank() {
   const st = stats(), rows = [...st.by.entries()].map(([team, r]) => ({ ...r, team }));
   if (!rows.length) return '<div class="card"><h2>Rankings</h2><p class="mut">No qualification matches have been scored yet. Rankings and OPR show up here once they are.</p></div>';
@@ -792,10 +1204,8 @@ function vRank() {
       <div class="rkc2">${rec(r)} · <b>${r.wp ?? '–'}</b> WP · <b>${r.ap ?? '–'}</b> AP · <b>${r.sp ?? '–'}</b> SP</div>
       <div class="bars">${bar('OPR', r.opr, f1(r.opr), Math.max(0, r.opr ?? 0) / mo)}${bar('DPR', r.dpr, f1(r.dpr), Math.max(0, r.dpr ?? 0) / md, 'low')}${bar('CCWM', r.ccwm ?? 0, sgn(r.ccwm), (r.ccwm ?? 0) / mc, 'dual')}</div></div></div>`).join('')}</div>`;
   }
-  return `<div class="card rkcard"><h2>Rankings</h2><p class="mut">${st.official ? 'Official rankings from VEX Events.' : 'Calculated from qualification scores (win points, then OPR). Official rankings replace these once VEX Events has them.'} Sort by:</p>
+  return `<div class="card rkcard"><div class="nhead"><h2>Rankings</h2><button type="button" class="ib sm" data-act="rklayout" aria-haspopup="listbox" aria-expanded="false" aria-label="Layout: ${esc(RK_LAYOUTS.find(x => x[0] === view)[1])}" title="Layout">${IC_LAYOUT}</button></div><p class="mut">${st.official ? 'Official rankings from VEX Events.' : 'Calculated from qualification scores (win points, then OPR). Official rankings replace these once VEX Events has them.'} Sort by:</p>
   ${segBar([['rank', 'Rank'], ['opr', 'OPR'], ['dpr', 'DPR'], ['ccwm', 'CCWM']], by, 'rksort')}
-  <p class="mut rklay">Trying layouts, pick the one you like:</p>
-  ${segBar([['vex', 'VEX'], ['compact', 'Compact'], ['table', 'Table'], ['bars', 'Bars']], view, 'rkview')}
   ${list}
   <p class="mut"><b>WP</b> win points (2 for a win, 1 for a tie). <b>AP</b> autonomous points, the first tiebreaker. <b>SP</b> strength of schedule points, the next tiebreaker: the losing alliance’s score in each of the team’s matches, added up. ${st.official ? '' : 'AP and SP only show once VEX Events has official rankings. '}<b>OPR</b> ≈ points a team adds to its alliance, <b>DPR</b> ≈ points the other alliance scores against it (lower is better), <b>CCWM</b> = OPR − DPR. Average and high score are on each team’s page.</p></div>`;
 }
@@ -813,9 +1223,8 @@ function vSkills() {
   const bc = best('c'), bd = best('d'), bp = best('p');
   const scopeName = scp === 'event' ? 'at this event' : 'this season';
   const sortName = { c: 'combined', d: 'driver', p: 'autonomous' }[sko];
-  return `<div class="card"><h2>Skills</h2>
+  return `<div class="card"><div class="nhead"><h2>Skills</h2><button type="button" class="ib sm" data-act="skview" aria-haspopup="listbox" aria-expanded="false" aria-label="Show and sort: ${scp === 'event' ? 'This event' : 'Season best'}, ${sortName}" title="Show and sort">${IC_LAYOUT}</button></div>
   <p class="mut">Combined = driver skills + autonomous (programming) skills. Each team’s best at any event ${scp === 'event' ? 'is replaced by their scores at this event only' : 'this season'}. Teams with no skills run are listed last.</p>
-  ${segBar([['season', 'Season best'], ['event', 'This event']], scp, 'sksope')}
   ${got.length ? tiles([
     [bc ? fmt(bc.c) : '–', 'Highest combined', bc ? bc.team : ''],
     [bd ? fmt(bd.d) : '–', 'Highest driver', bd ? bd.team : ''],
@@ -823,18 +1232,17 @@ function vSkills() {
     [fmt(mean('c')), 'Average combined', got.length + ' of ' + rows.length + ' teams'],
     [fmt(mean('d')), 'Average driver', ''], [fmt(mean('p')), 'Average auton', ''],
   ]) : `<p class="mut">${scp === 'event' ? 'Nobody has a skills run at this event yet.' : 'No skills scores found for these teams this season.'}</p>`}
-  ${segBar([['c', 'Sort: Combined'], ['d', 'Sort: Driver'], ['p', 'Sort: Auton']], sko, 'sksort')}
   <div class="tblwrap"><table class="rk"><thead><tr><th>#</th><th>Team</th><th>Combined</th><th>Driver</th><th>Auton</th>${scp === 'season' ? '<th>Avg</th>' : ''}</tr></thead><tbody>
-  ${rows.map((r, i) => `<tr class="${r.team === US ? 'us' : ''}" data-act="team" data-t="${esc(r.team)}" data-flip="${esc(r.team)}"><td>${r[sko] != null ? i + 1 : '–'}</td><td><b>${esc(r.team)}</b></td><td class="${sko === 'c' ? 'hi' : ''}">${fmt(r.c)}</td><td class="${sko === 'd' ? 'hi' : ''}">${fmt(r.d)}${runsOf(r.da)}</td><td class="${sko === 'p' ? 'hi' : ''}">${fmt(r.p)}${runsOf(r.pa)}</td>${scp === 'season' ? `<td>${fmt(r.a)}</td>` : ''}</tr>`).join('')}
+  ${rows.map((r, i) => `<tr class="${r.team === US ? 'us' : ''}" data-act="team" data-t="${esc(r.team)}" data-flip="${esc(r.team)}"><td>${r[sko] != null ? i + 1 : '–'}</td><td><b>${esc(r.team)}</b>${r.miss ? ' <small class="runs" title="VEX Events didn’t answer for this team. Tap Refresh to try again.">couldn’t load</small>' : ''}</td><td class="${sko === 'c' ? 'hi' : ''}">${fmt(r.c)}</td><td class="${sko === 'd' ? 'hi' : ''}">${fmt(r.d)}${runsOf(r.da)}</td><td class="${sko === 'p' ? 'hi' : ''}">${fmt(r.p)}${runsOf(r.pa)}</td>${scp === 'season' ? `<td>${fmt(r.a)}</td>` : ''}</tr>`).join('')}
   </tbody></table></div>
   ${scp === 'event' && rows.some(r => has(r.da) || has(r.pa)) ? `<p class="mut">Runs so far: <b>${rows.reduce((n, r) => n + (r.da || 0), 0)}</b> driver, <b>${rows.reduce((n, r) => n + (r.pa || 0), 0)}</b> autonomous, as VEX Events counts them.</p>` : ''}
   <p class="mut">Ranked by ${sortName} score ${scopeName}, among the teams at this event. ${scp === 'season' ? 'Avg = average combined score across the events they’ve done skills at. ' : ''}Tap a team for its full season.</p>
-  <div class="foot"><span class="stmsg mut">${statsBusy ? 'Loading season stats…' : 'Updated ' + new Date(scp === 'event' && off && off.sk ? off.t : d.t).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</span><span class="grow"></span>${refresh}</div></div>`;
+  <div class="foot"><span class="stmsg mut">${statsBusy ? 'Loading season stats…' : ((t) => t ? 'Updated ' + new Date(t).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'Partly loaded')(scp === 'event' && off && off.sk ? off.t : d.t)}</span><span class="grow"></span>${refresh}</div></div>`;
 }
 // ---------- event browser: find an event on VEX Events instead of typing its code ----------
 // Results come from the server (/api/events). Typing filters them there (after a short pause); the list is painted
 // straight into #ebres so typing in the search box never fights with a full re-render.
-let EB = { scope: ls('ebs') || 'mine', q: '', list: null, total: 0, busy: false, err: '', msg: '', f: { country: '', region: '', city: '', level: '', when: '', hide: false } }, ebT, ebSeq = 0;
+let EB = { scope: 'soon', q: '', list: null, total: 0, busy: false, err: '', msg: '', f: { country: '', region: '', city: '', level: '', when: '', hide: false } }, ebT, ebSeq = 0;
 // Event lists are remembered for 10 minutes (per tab and search), so switching tabs or coming back is instant.
 const EBC = lsJ('ebc') || {}, EB_TTL = 10 * 60000;
 const ebKey = () => EB.scope + '|' + EB.q.trim().toLowerCase(), ebFresh = k => EBC[k] && Date.now() - EBC[k].t < EB_TTL;
@@ -997,7 +1405,7 @@ function vMatches() {
   if (!evObj()) return empty('Pick an event first.');
   const hasElim = elimMatches().length > 0; if (mf === 'bracket' && !hasElim) mf = mfPrev;
   const all = matches(), inT = m => m.red.includes(mfT) || m.blue.includes(mfT), list = mf === 'bracket' ? [] : mf === 'all' ? all : mf === 'team' ? (mfT ? all.filter(inT) : []) : all.filter(m => side(m));
-  const st = stats(), me = st.by.get(US), playedN = all.filter(m => side(m) && scored(m)).length;
+  const st = stats(), me = st.by.get(US), playedN = all.filter(m => side(m) && scored(m)).length, jump = JUMPER_ON && jumpable(evObj()), evNow = evObj();
   const rankChip = me && me.rank != null ? `<span class="hchip">Rank ${me.rank} of ${teams().length}</span>` : '';
   if (mf === 'bracket') return `<button class="link back" data-act="bkback">‹ Matches</button>${vBracket()}`; // the bracket gets the whole page, with a way back
   const finals = elimMatches().length ? ser5() : null;
@@ -1014,7 +1422,7 @@ function vMatches() {
     const s = side(m), o = !spec && open[m.id], ps = mf === 'team' ? (m.red.includes(mfT) ? 'red' : 'blue') : s, ours = mf !== 'all' && !!ps; // Our matches: our alliance is always the left column, and the score reads us–them
     const sides = [['r', 'Red alliance', m.red, 'red'], ['b', 'Blue alliance', m.blue, 'blue']]; if (ours && ps === 'blue') sides.reverse();
     const rel = mf === 'team' ? miRow(IC_PEOPLE, `<b>${esc(mfT)}</b> with ${m[ps].filter(x => x !== mfT).map(esc).join(', ') || '–'} <span aria-hidden="true">·</span> against ${m[ps === 'red' ? 'blue' : 'red'].map(esc).join(', ')}`) : '';
-    return `<div class="card mcard ${s ? 'us' : ''}"><div class="mhead" ${spec ? '' : 'data-act="mopen" role="button" aria-expanded="' + !!o + '"'} data-id="${m.id}"><span class="num">${esc(m.label)}</span><span class="grow"></span>${spec ? '' : `<span class="chev ${o ? 'up' : ''}" aria-hidden="true">›</span>`}</div>
+    return `<div class="card mcard ${s ? 'us' : ''}"><div class="mhead" ${spec ? '' : 'data-act="mopen" role="button" aria-expanded="' + !!o + '"'} data-id="${m.id}"><span class="num">${esc(m.label)}</span><span class="grow"></span>${JUMPER_ON && (vodAt(evNow, m) || (jump && m.mid && (m.ran || scored(m)))) ? `<button type="button" class="mvid" data-act="jump" data-id="${esc(m.id)}" aria-label="Watch ${esc(m.label)} in the livestream">${IC_PLAY}Watch</button>` : ''}${spec ? '' : `<span class="chev ${o ? 'up' : ''}" aria-hidden="true">›</span>`}</div>
     ${whenRow(m, rel)}<div class="vs">${sides.map(([c, l, arr, col]) => sideBox(m, c, l, arr, col, !ours && s === col)).join('')}</div>
     ${o ? `<div class="mx ${justOpened === m.id ? 'reveal' : ''}">` + (s ? `<h3>Strategy</h3>${noteBox('match', m.id, 'strat', 'Our strategy for this match…')}<h3>Our alliance</h3>${noteBox('match', m.id, 'ally', 'What our partner said / their plan…')}<h3>Opposition</h3>${noteBox('match', m.id, 'opp', 'Weaknesses, tendencies…')}`
         : `<h3>Notes</h3>${noteBox('match', m.id, 'gen', 'What happened in this match…')}`) + `<div class="foot"><button class="d" data-act="clearmatch" data-id="${m.id}">Clear all notes for this match</button><button class="d" data-act="delmatch" data-id="${m.id}">Delete match</button></div></div>` : ''}</div>`
@@ -1085,6 +1493,7 @@ function vScout() {
   const doneN = all.length - left.length;
   return `<div class="homehero scouthero"><span class="hl">Teams scouted</span><div class="hbig"><span data-count="${doneN}" data-ck="done">${doneN}</span><small>of ${all.length}</small></div><div class="sbar" role="progressbar" aria-valuenow="${doneN}" aria-valuemin="0" aria-valuemax="${all.length}"><i style="width:${all.length ? Math.round(100 * doneN / all.length) : 0}%"></i></div></div>
   <div class="scouthead"><span class="mut">Scouting as <b>${esc(name)}</b> · <button class="link" data-act="setname" data-v="">Change</button></span><span class="mut">${all.length - left.length} of ${all.length} done by the team</span></div>
+  ${queueCard()}${jobsFold()}
   ${segBar([['todo', 'To scout (' + left.length + ')'], ['done', 'Scouted (' + (all.length - left.length) + ')'], ['all', 'All (' + all.length + ')']], sf, 'sfilter')}
   <p class="mut legend"><span class="mtag g">Q</span> plays with us <span class="mtag r">Q</span> plays against us</p>
   <div class="card list">${show.map(t => {
@@ -1092,11 +1501,70 @@ function vScout() {
     return `<div class="trow ${st}" data-act="startscout" data-t="${t.number}"><span class="num">${t.number}</span><div class="grow"><div>${esc(t.name)}</div>${r.a.length || r.o.length ? `<div class="rels">${r.a.map(l => `<span class="mtag g" title="With us in ${esc(l)}" aria-label="With us in ${esc(l)}">${esc(l)}</span>`).join('')}${r.o.map(l => `<span class="mtag r" title="Against us in ${esc(l)}" aria-label="Against us in ${esc(l)}">${esc(l)}</span>`).join('')}</div>` : ''}${by.length || cl ? `<div class="who mut">${by.length ? 'Scouted by ' + by.map(w => w === name ? 'you' : esc(w)).join(', ') : ''}${by.length && cl ? ' · ' : ''}${cl ? `<span class="claim">${cl.by === name ? 'You have' : esc(cl.by) + ' has'} dibs</span>` : ''}</div>` : ''}</div>${st === 'full' ? '' : cl && cl.by === name ? `<button type="button" class="dibs on" data-act="unclaim" data-t="${t.number}">Release</button>` : `<button type="button" class="dibs" data-act="claim" data-t="${t.number}">${cl ? 'Take' : 'Dibs'}</button>`}${by.length ? `<span class="tick" title="Scouted by ${esc(by.join(', '))}">✓${by.length > 1 ? ' ' + by.length : ''}</span>` : ''}<span class="chev" aria-hidden="true">›</span></div>`
   }).join('') || empty(!all.length ? 'Add teams first.' : sf === 'done' ? 'Nothing scouted yet.' : 'Your team has scouted every team. Open Scouted to edit an entry.')}</div>${activityCard()}`;
 }
+// ---------- scouting order and jobs (Scout tab) ----------
+let qAll = false;
+const jobFrom = a => a.by === name ? 'you' : esc(a.by || 'Someone');
+// One row of the order: its place, the team, why it's here (match, with or against us, ASAP, who asked) and Done for a job of mine.
+function queueRow(q, i) {
+  const a = q.a, m = q.m, at = m ? whenOf(m).split(' · ')[0] : '', rel = m ? side(m, q.t) : '';
+  const tags = (a && a.asap ? '<span class="mtag asap">ASAP</span>' : '') + (m ? `<span class="mtag ${rel === 'ally' ? 'g' : rel === 'opp' ? 'r' : 'n'}">${esc(m.label)}</span>` : '');
+  const line = m ? esc([at, rel === 'ally' ? 'with us' : rel === 'opp' ? 'against us' : 'their next match'].filter(Boolean).join(' · ')) : 'No match coming up';
+  const job = a ? (a.to ? (a.to === name ? 'Asked by ' + jobFrom(a) : '') : 'For anyone · asked by ' + jobFrom(a)) + (a.note ? ' · “' + esc(a.note) + '”' : '') : '';
+  return `<div class="trow qrow" data-act="startscout" data-t="${esc(q.t)}" data-flip="q${esc(q.t)}"><span class="qn" aria-label="Number ${i + 1}">${i + 1}</span><span class="num">${esc(q.t)}</span><div class="grow"><div>${esc(tName(q.t))}</div><div class="rels">${tags}<span class="mut qwhen">${line}</span></div>${job ? `<div class="who mut">${job}</div>` : ''}</div>${a && a.to === name ? `<button type="button" class="dibs" data-act="jobdone" data-id="${esc(a.id)}">Done</button>` : ''}<span class="chev" aria-hidden="true">›</span></div>`;
+}
+function queueCard() {
+  const q = scoutQueue(), shown = qAll ? q : q.slice(0, 5);
+  return `<div class="card queue"><div class="nhead"><h2>Your scouting order</h2><button type="button" class="sm" data-act="assign">Assign a team</button></div>
+  <p class="mut">Soonest match first. When one match has a few teams to scout, our partner comes before the opposition. ASAP requests jump to the top.</p>
+  ${q.length ? `<div class="list">${shown.map(queueRow).join('')}</div>${q.length > 5 ? `<button type="button" class="link qmore" data-act="qall">${qAll ? 'Show fewer' : 'Show all ' + q.length}</button>` : ''}` : empty('Nothing in your order right now. Teams in our upcoming matches, and teams a teammate asks you to scout, show up here.')}</div>`;
+}
+// Every open job on the team, so anyone can see who is doing what and take one back.
+function jobsFold() {
+  const js = jobs(); if (!js.length) return '';
+  const body = `<div class="list">${js.map(a => `<div class="trow jrow" data-act="startscout" data-t="${esc(a.ref)}"><span class="avatar">${esc(a.to ? (a.to[0] || '?').toUpperCase() : '∗')}</span><div class="grow"><div><b>${a.to ? (a.to === name ? 'You' : esc(a.to)) : 'Anyone'}</b> · scout <b>${esc(a.ref)}</b> ${a.asap ? '<span class="mtag asap">ASAP</span>' : ''}</div><div class="mut">Asked by ${jobFrom(a)} · ${when(a.ts)}${a.note ? ' · “' + esc(a.note) + '”' : ''}</div></div><button type="button" class="d" data-act="jobdel" data-id="${esc(a.id)}">Remove</button></div>`).join('')}</div>`;
+  const asap = js.filter(a => a.asap).length;
+  return fold('d-jobs', 'Team scouting jobs', body, false, js.length + (asap ? ' · ' + asap + ' ASAP' : ''));
+}
+// Event home: what this scout has been asked to do, so a job is seen even without notifications.
+function jobsHome() {
+  const js = myJobs(); if (!js.length || spec) return '';
+  const asap = js.filter(a => a.asap).length;
+  return `<div class="card jobs tap" data-act="gojobs" role="button" tabindex="0"><div class="nhead"><h2>Scouting for you</h2>${asap ? `<span class="mtag asap">${asap} ASAP</span>` : ''}</div>
+  <div class="list">${js.slice(0, 3).map(a => `<div class="jline"><span class="num">${esc(a.ref)}</span><span class="grow">${esc(tName(a.ref))}<span class="mut"> · ${a.to ? 'asked by ' + jobFrom(a) : 'anyone, asked by ' + jobFrom(a)}</span></span></div>`).join('')}</div>${js.length > 3 ? `<p class="mut">and ${js.length - 3} more</p>` : ''}</div>`;
+}
+// Ask someone to scout a team (or anyone on the team), optionally ASAP. Opened from the Scout tab and from a team's page.
+function assignDlg(t, asap) {
+  if ($('#dlg') || spec) return;
+  const prev = document.activeElement, d = document.createElement('div'); d.id = 'dlg';
+  d.innerHTML = `<div class="dbox" role="dialog" aria-modal="true" aria-labelledby="as_h"><h2 id="as_h">${asap ? 'Scout a team ASAP' : 'Assign a team to scout'}</h2>
+  <p class="mut">They see it at the top of their Scout tab${notifOn() || pushKey ? ' and get a notification' : ''}.</p>
+  <div class="ff"><label for="as_team">Team</label><input id="as_team" data-combo="teams" autocomplete="off" autocapitalize="characters" value="${esc(t || '')}" placeholder="Team number, e.g. 52111A"></div>
+  <div class="ff"><div class="lbl" id="l_as_to">Who scouts it</div>${dd('as_to', '', [['', 'Anyone on the team'], ...NAMES.map(n => [n, n === name ? n + ' (you)' : n])], { label: 'Who scouts it' })}</div>
+  <label class="chk"><input type="checkbox" id="as_asap" ${asap ? 'checked' : ''}><span><b>ASAP</b><span class="mut">Goes straight to the top of their scouting order.</span></span></label>
+  <div class="ff"><label for="as_note">Note <span class="mut">(optional)</span></label><input id="as_note" maxlength="120" autocomplete="off" placeholder="e.g. Watch their auto in Q12"></div>
+  <p class="mut" id="as_msg" role="status"></p>
+  <div class="foot"><button type="button" data-r="x">Cancel</button><button type="button" class="p" data-r="ok">${asap ? 'Send ASAP' : 'Assign'}</button></div></div>`;
+  const end = () => { document.removeEventListener('keydown', key, true); closeMenu(true); const fin = () => { d.remove(); if (prev && prev.isConnected) prev.focus({ preventScroll: true }); if (dirty) render() }; if (reduced()) fin(); else { d.classList.add('closing'); setTimeout(fin, 160) } };
+  const key = e => { if (e.key === 'Escape' && !menuEl) { e.preventDefault(); e.stopPropagation(); end() } };
+  const go = () => {
+    const tm = norm($('#as_team').value), to = (DDS.as_to && DDS.as_to.value) || '', hurry = $('#as_asap').checked, note = $('#as_note').value.trim().slice(0, 120);
+    if (!tm || !teams().some(x => x.number === tm)) { $('#as_msg').textContent = 'Pick a team at this event.'; return }
+    if (tm === US) { $('#as_msg').textContent = 'That’s us. Pick another team.'; return }
+    put('notes', jobId(tm, to), { eventId: ev, kind: 'assign', ref: tm, refName: tName(tm), to, by: name || 'Someone', asap: hurry, note, ts: Date.now() });
+    toast((hurry ? 'ASAP: ' : '') + (to ? (to === name ? 'You’re' : to + ' is') + ' down to scout ' + tm : 'Asked the team to scout ' + tm));
+    end();
+  };
+  d.addEventListener('click', e => { if (e.target === d) { end(); return } const b = e.target.closest('[data-r]'); if (!b) return; if (b.dataset.r === 'x') end(); else go() });
+  d.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && !menuEl) { e.preventDefault(); go() } });
+  document.addEventListener('keydown', key, true);
+  document.body.appendChild(d); (t ? $('#as_to') : $('#as_team')).focus();
+}
+
 // Who did what, newest first: scouting entries and claims from the whole team.
 function activityCard() {
-  const items = S.notes.filter(n => n.eventId === ev && (n.kind === 'scout' || (n.kind === 'claim' && claimOf(n.ref) === n))).sort((a, b) => b.ts - a.ts).slice(0, 10);
+  const items = S.notes.filter(n => n.eventId === ev && (n.kind === 'scout' || n.kind === 'assign' || (n.kind === 'claim' && claimOf(n.ref) === n))).sort((a, b) => b.ts - a.ts).slice(0, 10);
   if (!items.length) return '';
-  return `<div class="card"><h2>Team activity</h2><div class="list">${items.map(n => `<div class="trow" data-act="startscout" data-t="${esc(n.ref)}"><span class="avatar">${esc(((n.by || '?')[0] || '?').toUpperCase())}</span><div class="grow"><div><b>${esc(n.by || 'Someone')}</b> ${n.kind === 'claim' ? 'called dibs on' : 'scouted'} <b>${esc(n.ref)}</b></div><div class="mut">${n.kind === 'claim' ? 'Dibs' : n.matchLabel ? 'Match ' + esc(n.matchLabel) : 'Overall'} · ${when(n.ts)}</div></div><span class="chev" aria-hidden="true">›</span></div>`).join('')}</div></div>`;
+  return `<div class="card"><h2>Team activity</h2><div class="list">${items.map(n => `<div class="trow" data-act="startscout" data-t="${esc(n.ref)}"><span class="avatar">${esc(((n.by || '?')[0] || '?').toUpperCase())}</span><div class="grow"><div><b>${esc(n.by || 'Someone')}</b> ${n.kind === 'claim' ? 'called dibs on' : n.kind === 'assign' ? 'asked ' + (n.to ? (n.to === name ? 'you' : esc(n.to)) : 'the team') + ' to scout' : 'scouted'} <b>${esc(n.ref)}</b>${n.kind === 'assign' && n.asap ? ' <span class="mtag asap">ASAP</span>' : ''}</div><div class="mut">${n.kind === 'claim' ? 'Dibs' : n.kind === 'assign' ? (jobDone(n) ? 'Done' : 'Open') : n.matchLabel ? 'Match ' + esc(n.matchLabel) : 'Overall'} · ${when(n.ts)}</div></div><span class="chev" aria-hidden="true">›</span></div>`).join('')}</div></div>`;
 }
 function claimBar(t) {
   const by = scoutedBy(t).filter(w => w !== name), cl = claimOf(t);
@@ -1111,7 +1579,7 @@ let saveT = null;
 function saveDraft(ms = 600) { clearTimeout(saveT); saveT = setTimeout(flushDraft, ms) }
 // Write the draft now if an autosave is pending (called before leaving the form so the last edits aren't lost).
 // It's sent quietly: the form already shows what was typed, so there's nothing to re-render.
-function flushDraft() { if (saveT === null) return; clearTimeout(saveT); saveT = null; if (draft) { draft.by = name; send({ col: 'notes', id: draft.id, data: { ...draft }, mode: 'set' }, true) } }
+function flushDraft() { if (saveT === null) return; clearTimeout(saveT); saveT = null; if (draft) { draft.by = name; draft.ut = Date.now(); send({ col: 'notes', id: draft.id, data: { ...draft }, mode: 'set' }, true) } }
 // One saved scouting entry, as teammates read it: grouped, every value labelled, empty fields left out.
 const sum = n => {
   const r5 = v => v ? v + ' / 5' : '', pts = v => v ? esc(v) + ' pts' : '';
@@ -1239,7 +1707,7 @@ function seasonCard(num) {
   const all = skillRows('season', 'c'), idx = all.findIndex(r => r.team === num), c = sumOf(s.d, s.p), got = all.filter(r => r.c != null).length;
   const hist = (s.ev || []).slice().reverse(), sh = (s.sh || []).slice().reverse();
   const here = id => id === e.reid ? ' <span class="pill">this event</span>' : '';
-  return fold('d-season', 'Season stats', `<p class="mut">${esc([s.loc, s.gr, s.rb ? 'Robot: ' + s.rb : ''].filter(Boolean).join(' · '))}${s.part ? ' · some data is missing, Refresh on the Skills page to retry' : ''}</p>
+  return fold('d-season', 'Season stats', `<p class="mut">${esc([s.gr, s.rb ? 'Robot: ' + s.rb : ''].filter(Boolean).join(' · '))}${s.part ? ' · some data is missing, Refresh on the Skills page to retry' : ''}</p>
   <h3>Skills</h3>
   ${tiles([[fmt(c), 'Combined', c != null && idx >= 0 ? 'Rank ' + (idx + 1) + ' of ' + got + ' here' : ''], [fmt(s.d), 'Best driver', s.dAvg != null ? 'avg ' + fmt(s.dAvg) : ''], [fmt(s.p), 'Best auton', s.pAvg != null ? 'avg ' + fmt(s.pAvg) : '']])}
   ${sh.length ? `<div class="tblwrap"><table class="rk sm"><thead><tr><th>Event</th><th>Driver</th><th>Auton</th><th>Total</th></tr></thead><tbody>${sh.map(x => `<tr><td>${esc(x.n)}${here(x.id)}</td><td>${fmt(x.d)}${x.da ? ` <small>(${x.da} tries)</small>` : ''}</td><td>${fmt(x.p)}${x.pa ? ` <small>(${x.pa} tries)</small>` : ''}</td><td><b>${fmt(sumOf(x.d, x.p))}</b></td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">No skills runs this season.</p>'}
@@ -1265,21 +1733,30 @@ function teamMatches(num) {
     `<details class="sub" id="d-tallm" ${det('d-tallm', false)}><summary>All ${ms.length} matches</summary><div class="chips">${ms.map(m => `<button class="chip" data-act="mteam" data-t="${esc(num)}" data-id="${esc(m.id)}" aria-label="Show ${esc(m.label)} in ${esc(num)}’s matches">${esc(m.label)}</button>`).join('')}</div></details>`;
   return { body, sub: next ? 'Next ' + next.label + (played.length ? ' · ' + won + '–' + lost : '') : played.length ? won + '–' + lost : '' };
 }
+// The lines under a team's name: the school (organisation), then where it is. The place comes with the event's team list
+// (events imported before it was added get it from the season stats until the next Update).
+function teamSub(t) {
+  const st = stDoc(), s = st && st.teams && st.teams[t.number];
+  const place = [t.city, t.region, t.country].filter(Boolean).join(', ') || (s && s.loc) || '';
+  return [esc(t.school || ''), place ? `<span class="place">${esc(place)}</span>` : ''].filter(Boolean).join('');
+}
 function vTeam(num) {
   const head = (title, sub, act) => `<div class="sheethead"><div class="grow"><h2>${title}</h2>${sub ? `<div class="mut">${sub}</div>` : ''}</div>${act || ''}<button data-act="close">Close</button></div>`;
   const ms = matches().filter(m => m.red.includes(num) || m.blue.includes(num));
-  const tm = teamMatches(num), matchesCard = fold('d-tmatches', 'Matches', tm.body, false, tm.sub);
+  const tm = teamMatches(num), matchesCard = fold('d-tmatches', 'Matches', tm.body + (JUMPER_ON ? `<div class="foot"><button class="pb" data-act="tsopen" data-t="${esc(num)}">${IC_PLAY}Streams from all their events</button></div>` : ''), false, tm.sub);
   if (spec) { // spectators get the public side only: this event, season stats and matches. No scouting, notes or picklist.
     const t = teams().find(x => x.number === num) || { number: num, name: '', school: '' };
-    return head(`<span class="num">${esc(num)}</span> ${esc(t.name)}`, esc(t.school)) + eventCard(num) + matchesCard + seasonCard(num);
+    return head(`<span class="num">${esc(num)}</span> ${esc(t.name)}`, teamSub(t)) + eventCard(num) + matchesCard + seasonCard(num);
   }
-  if (num === US) return head(`<span class="num">${esc(num)}</span> ${esc(tName(num) || 'Us')}`) + `<div class="card">That’s us. Scouting and team notes are turned off for our own team.</div>` + eventCard(num) + matchesCard + seasonCard(num);
+  if (num === US) return head(`<span class="num">${esc(num)}</span> ${esc(tName(num) || 'Us')}`, teamSub(teams().find(x => x.number === num) || { number: num })) + `<div class="card">That’s us. Scouting and team notes are turned off for our own team.</div>` + eventCard(num) + matchesCard + seasonCard(num);
   const t = teams().find(x => x.number === num) || { number: num, name: '', school: '' };
   const sc = notes('scout', num), qn = notes('team', num), rq = notes('req', num);
   const avg = f => { const v = sc.map(s => parseFloat(s[f])).filter(x => x > 0); return v.length ? (v.reduce((a, b) => a + b, 0) / v.length).toFixed(1) : '-' };
   const avgBody = `<p class="mut">From ${sc.length} ${sc.length === 1 ? 'entry' : 'entries'}. Ratings are out of 5.</p>${sc.length ? tiles([[avg('autoPts'), 'Auto points'], [avg('driver'), 'Driver skill'], [avg('speed'), 'Speed'], [avg('scoring'), 'Scoring'], [avg('scoreSpeed'), 'Scoring speed'], [(c => c === '-' ? c : c + ' s')(avg('cycleTime')), 'Cycle time'], [avg('durability'), 'Durability'], [avg('overall'), 'Overall'], [(v => v.length ? (v.reduce((a, b) => a + b, 0) / v.length).toFixed(1) : '-')(sc.map(x => suggest(x)).filter(Boolean).map(g => g.avg)), 'Suggested overall', 'average of the ratings']]) : ''}`;
   const entriesBody = `${sc.map(s => sum(s)).join('') || '<span class="mut">None yet</span>'}${qn.length ? `<h3>Older quick notes</h3>${qn.map(noteRow).join('')}` : ''}<div class="foot">${sc.length ? `<button class="d" data-act="clearscout" data-t="${num}">Clear all scouting entries</button>` : ''}${qn.length ? `<button class="d" data-act="clearnotes" data-t="${num}">Clear older quick notes</button>` : ''}</div>`;
-  return head(`<span class="num">${esc(num)}</span> ${esc(t.name)}`, esc(t.school)) + `<button class="p wide" data-act="scoutfrom" data-t="${esc(num)}">Scout this team</button>
+  return head(`<span class="num">${esc(num)}</span> ${esc(t.name)}`, teamSub(t)) + `<button class="p wide" data-act="scoutfrom" data-t="${esc(num)}">Scout this team</button>
+  <div class="row tjob"><button data-act="assign" data-t="${esc(num)}">Assign to a scout</button><button data-act="asap" data-t="${esc(num)}">Scout ASAP</button></div>
+  ${(js => js.length ? `<p class="mut tjobs">${js.map(a => `${a.asap ? '<span class="mtag asap">ASAP</span> ' : ''}${a.to ? (a.to === name ? 'You’re' : esc(a.to) + ' is') + ' down to scout them' : 'Any of us can scout them'}, asked by ${jobFrom(a)}`).join('<br>')}</p>` : '')(jobs().filter(a => a.ref === num))}
   ${photosStrip(num)}
   ${eventCard(num)}
   ${fold('d-tavg', 'Scouting', avgBody + `<details class="sub" id="d-tentries" ${det('d-tentries', false)}><summary>Scouting entries${sc.length || qn.length ? ' (' + (sc.length + qn.length) + ')' : ''}</summary>${entriesBody}</details>`, true, sc.length ? sc.length + (sc.length === 1 ? ' entry' : ' entries') : '')}
@@ -1313,8 +1790,8 @@ let menuEl = null, menuFor = null, menuItems = [], menuAct = -1, menuPick = null
 function placeMenu() {
   if (!menuEl || !menuFor || !menuFor.isConnected) return closeMenu();
   const r = menuFor.getBoundingClientRect(), vh = innerHeight, below = vh - r.bottom - 12, above = r.top - 12, up = below < 180 && above > below;
-  const mw = Math.min(innerWidth - 16, Math.max(r.width, menuCombo ? 220 : 0));
-  menuEl.style.width = mw + 'px'; menuEl.style.left = Math.max(8, Math.min(r.left, innerWidth - mw - 8)) + 'px';
+  const small = r.width < 120, mw = Math.min(innerWidth - 16, Math.max(r.width, menuCombo || small ? 220 : 0));
+  menuEl.style.width = mw + 'px'; menuEl.style.left = Math.max(8, Math.min(small ? r.right - mw : r.left, innerWidth - mw - 8)) + 'px';
   menuEl.style.maxHeight = Math.max(120, Math.min(340, up ? above : below)) + 'px';
   if (up) { menuEl.style.top = ''; menuEl.style.bottom = (vh - r.top + 4) + 'px' } else { menuEl.style.bottom = ''; menuEl.style.top = (r.bottom + 4) + 'px' }
 }
@@ -1347,7 +1824,9 @@ function ddPick(id, v, d) {
   if (id === 'evsel' && v === '+add') { tv = 'more'; ls('tv', tv); dState['d-more'] = true; render(); const el = $('#d-more'); if (el) el.scrollIntoView({ block: 'start' }) }
   else if (id === 'evsel') { ev = v; ls('ev', ev); render() }
   else if (id === 'mft') { mfT = v; ls('mft', mfT); render() }
+  else if (id === 'wteam') { W.team = v; render() }
   else if (id === 'scm') { flushDraft(); loadDraft(scTeam, v); render() }
+  else if (id === 'as_to') { const el = $('#as_to'), hit = d.options.find(x => x[0] === v) || d.options[0]; if (el) { el.querySelector('.sv').textContent = hit[1]; el.querySelector('.sv').classList.toggle('ph', !v) } }
   else if (id === 'ebcty') { EB.f.country = v; EB.f.region = ''; EB.f.city = ''; ebPaint() }
   else if (id === 'ebreg') { EB.f.region = v; EB.f.city = ''; if (v && !EB.f.country) EB.f.country = v.split('\u0001')[0]; ebPaint() }
   else if (id === 'ebcity' || id === 'eblvl' || id === 'ebwhen') { EB.f[{ ebcity: 'city', eblvl: 'level', ebwhen: 'when' }[id]] = v; ebPaint() }
@@ -1388,6 +1867,49 @@ function ask(title, msg, ok) {
     document.body.appendChild(d); d.querySelector('[data-r="0"]').focus();
   });
 }
+
+// ---------- hidden admin menu: tap the Invictus logo 11 times ----------
+// The admin code is only ever held in the input box and one request; it is never stored or kept in a variable.
+let logoTaps = 0, logoT;
+function adminMenu() {
+  if ($('#dlg')) return;
+  const prev = document.activeElement, d = document.createElement('div'); d.id = 'dlg';
+  d.innerHTML = `<div class="dbox" role="dialog" aria-modal="true" aria-labelledby="adm_t"><h2 id="adm_t">Admin</h2><p class="mut">Reset or remove a team’s code.</p>
+  <input id="adm_code" type="password" autocomplete="off" placeholder="Admin code" aria-label="Admin code"><input id="adm_team" autocapitalize="characters" autocomplete="off" placeholder="Team number, e.g. 52111A" aria-label="Team number">
+  <p class="mut" id="adm_msg" role="status" style="min-height:1.4em"></p>
+  <div class="foot"><button type="button" data-r="x">Close</button><button type="button" class="dng" data-r="remove">Remove team</button><button type="button" class="p" data-r="reset">New code</button></div></div>`;
+  const wipe = () => { const c = $('#adm_code'); if (c) c.value = '' };
+  const end = () => { wipe(); document.removeEventListener('keydown', key, true); const fin = () => { d.remove(); if (prev && prev.isConnected) prev.focus({ preventScroll: true }) }; if (reduced()) fin(); else { d.classList.add('closing'); setTimeout(fin, 160) } };
+  const key = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); end() } };
+  const say = t => { $('#adm_msg').textContent = t };
+  let busy = false;
+  async function go(action, btn) {
+    if (busy) return;
+    const c = $('#adm_code').value, t = norm($('#adm_team').value);
+    if (!c || !t) { say('Enter the admin code and a team number.'); return }
+    if (action === 'remove' && !sure(btn)) return;
+    busy = true; say('Working…');
+    try {
+      const r = await fetch(API + '/admin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ adminCode: c, team: t, action }) });
+      const j = await r.json().catch(() => ({}));
+      wipe();
+      if (!r.ok) { say(j.error || 'Error ' + r.status); return }
+      if (action === 'reset') {
+        $('#adm_msg').innerHTML = `Team ${esc(t)} new code: <span class="codeval" style="display:inline-flex;min-height:0;padding:2px 8px">${esc(j.code)}</span>`;
+        copyText(j.code).then(() => toast('Code copied'), () => {});
+      } else say('Team ' + t + ' removed.');
+    } catch (e) { say('No connection.') } finally { busy = false }
+  }
+  d.addEventListener('click', e => { if (e.target === d) { end(); return } const b = e.target.closest('[data-r]'); if (!b) return; if (b.dataset.r === 'x') end(); else go(b.dataset.r, b) });
+  d.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go('reset') } });
+  document.addEventListener('keydown', key, true);
+  document.body.appendChild(d); $('#adm_code').focus();
+}
+document.addEventListener('click', e => {
+  if (!e.target.closest || !e.target.closest('.credit img')) return;
+  clearTimeout(logoT); logoT = setTimeout(() => { logoTaps = 0 }, 3000);
+  if (++logoTaps >= 11) { logoTaps = 0; adminMenu() }
+});
 
 // ---------- events ----------
 function sure(b) {
@@ -1451,21 +1973,19 @@ document.addEventListener('click', e => {
   else if (a === 'addname') {
     const n = v('myname').replace(/\s+/g, ' ').slice(0, 30); if (!n) return;
     if (!NAMES.includes(n)) put('config', 'main', { ...cfg(), names: [...NAMES, n] });
-    name = n; ls('name', name); $('#myname').value = ''; $('#myname').blur(); render();
+    name = n; ls('name', name); $('#myname').value = ''; $('#myname').blur(); render(); pushSync();
   }
   else if (a === 'peek') { const i = $('#codein'), show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.setAttribute('aria-pressed', show); b.setAttribute('aria-label', show ? 'Hide code' : 'Show code'); b.innerHTML = show ? EYE_OFF : EYE; i.focus() }
   else if (a === 'showcode') { const c = $('#codeval'), show = c.dataset.shown !== '1'; c.dataset.shown = show ? '1' : '0'; c.textContent = show ? code : '•'.repeat(Math.max(6, code.length)); b.textContent = show ? 'Hide' : 'Show'; b.setAttribute('aria-pressed', show) }
   else if (a === 'copycode') copyText(code).then(() => toast('Team code copied'), () => toast('Couldn’t copy – tap Show and copy it by hand'));
   else if (a === 'logout') {
     const n = outbox.length, unsent = n ? n + (n === 1 ? ' change hasn’t' : ' changes haven’t') + ' been sent yet and will be lost. ' : '';
-    ask('Log out of this device?', unsent + 'To get back in you need the team number and the team code (' + code + '). Make sure you have the code saved before you log out.', 'Log out').then(ok => { if (!ok) return; code = ''; ls('code', ''); spec = false; ls('spec', ''); outbox = []; lsJ('outbox', []); lsJ('cache', null); for (const k of COLS) S[k] = []; lastV = -1; loaded = false; rkShown = ''; RK = null; EB.list = null; schedule(); render(); setStatus() })
+    ask('Log out of this device?', unsent + 'To get back in you need the team number and the team code (' + code + '). Make sure you have the code saved before you log out.', 'Log out').then(ok => { if (!ok) return; pushForget(team, code); seenJobs = null; lsJ('seenJobs', null); code = ''; ls('code', ''); spec = false; ls('spec', ''); outbox = []; lsJ('outbox', []); lsJ('cache', null); for (const k of COLS) S[k] = []; lastV = -1; loaded = false; rkShown = ''; RK = null; EB.list = null; schedule(); render(); setStatus() })
   }
-  else if (a === 'ebscope') { EB.scope = b.dataset.v; ls('ebs', EB.scope); EB.msg = ''; EB.f.when = ''; clearTimeout(ebT); ebLoad(); render() }
+  else if (a === 'ebscope') { EB.scope = b.dataset.v; EB.msg = ''; EB.f.when = ''; clearTimeout(ebT); ebLoad(); render() }
   else if (a === 'ebfopen') {
-    // the panel eases open and closed (height + fade); with reduce-motion it just appears. Closing keeps its end state ('forwards') so it doesn't spring back to full height for a frame before it's removed.
-    const cur = $('.ebpanel'), go = (el, from, to, done) => { const cs = getComputedStyle(el), h = el.offsetHeight, pt = cs.paddingTop, pb = cs.paddingBottom, k = { height: h + 'px', paddingTop: pt, paddingBottom: pb, opacity: 1 }, z = { height: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0 };
-      el.style.overflow = 'hidden'; const an = el.animate(from ? [z, k] : [k, z], { duration: 260, easing: 'cubic-bezier(.2,.7,.2,1)', fill: from ? 'none' : 'forwards' }); an.onfinish = () => { el.style.overflow = ''; if (done) done() } };
-    if (EB.fo && cur && !reduced()) { EB.fo = false; go(cur, false, 0, ebPaint) }
+    const cur = $('.ebpanel'), go = growFold;
+    if (EB.fo && cur && !reduced()) { EB.fo = false; go(cur, false, ebPaint) }
     else { EB.fo = !EB.fo; ebPaint(); const el = $('.ebpanel'); if (el && !reduced()) go(el, true) }
   }
   else if (a === 'ebclr') { const k = b.dataset.k; EB.f[k] = ''; if (k === 'country') { EB.f.region = ''; EB.f.city = '' } if (k === 'region') EB.f.city = ''; ebPaint() }
@@ -1524,7 +2044,7 @@ document.addEventListener('click', e => {
     if (v('m_l') && (r.length || bl.length)) put('matches', uid(), { eventId: ev, label: v('m_l'), order: +v('m_o') || matches().length + 1, red: r, blue: bl })
   }
   else if (a === 'delmatch') { if (sure(b)) del('matches', b.dataset.id) }
-  else if (a === 'mopen') { const id = b.dataset.id; open[id] = !open[id]; justOpened = open[id] ? id : null; render() }
+  else if (a === 'mopen') { const id = b.dataset.id, mx = b.closest('.card')?.querySelector('.mx'); if (open[id] && mx && !reduced()) { b.setAttribute('aria-expanded', 'false'); b.querySelector('.chev')?.classList.remove('up'); growFold(mx, false, () => { open[id] = false; render() }); return } open[id] = !open[id]; justOpened = open[id] ? id : null; render() }
   else if (a === 'sfilter') { sf = b.dataset.v; ls('sf', sf); navAnim = 'seg'; render() }
   else if (a === 'mfilter') { mf = b.dataset.v; ls('mf', mf); navAnim = 'seg'; render() }
   else if (a === 'gorank') { tab = 'event'; ls('tab', tab); tv = 'rank'; ls('tv', tv); navAnim = 'fwd'; render(); const r = document.querySelector('#app tr.us'); if (r) setTimeout(() => { r.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'center' }); flash(r) }, 120) }
@@ -1536,12 +2056,23 @@ document.addEventListener('click', e => {
     const t = b.dataset.t, id = b.dataset.id, already = tab === 'matches' && mf === 'team' && mfT === t; mTeam = null; tab = 'matches'; ls('tab', tab); mf = 'team'; ls('mf', mf); mfT = t; ls('mft', mfT); navAnim = 'fwd'; render();
     const c = document.querySelector(`#app .mhead[data-id="${id}"]`)?.closest('.card'); if (c) setTimeout(() => { c.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'center' }); flash(c) }, already ? SLIDE_MS + 150 : 150);
   }
+  else if (a === 'watch' && JUMPER_ON) openOut(streamOf(evObj()));
+  else if (a === 'jumper' && JUMPER_ON) openOut(jumperUrl(evObj()));
+  else if (a === 'jump' && JUMPER_ON) { const m = S.matches.find(x => x.id === b.dataset.id); if (m) { if (vodAt(evObj(), m)) watchMatch(m, true); else openOut(jumperUrl(evObj(), m)) } }
+  else if (a === 'wopen' && JUMPER_ON) { const e = evObj(), vs = vodsOf(e), v = vs.find(x => !x.e) || vs[vs.length - 1]; W = { team: teams().some(t => t.number === US) ? US : '', id: '', v: v ? v.v : '', at: 0 }; mTeam = ':watch'; render() }
+  else if (a === 'wgo') { const m = S.matches.find(x => x.id === b.dataset.id); if (m) watchMatch(m, false) }
+  else if (a === 'wyt') openOut(ytWatch(W.v, W.at));
+  else if (a === 'tsopen' && JUMPER_ON) tsOpen(b.dataset.t || '');
+  else if (a === 'tsfind') { const t = norm(($('#tsin') || {}).value); if (t) tsFind(t, t === TS.team && !!TS.evs.length); else { TS.err = 'Type a team number first.'; tsPaint() } }
+  else if (a === 'tsgo') tsGo(b.dataset.sku, b.dataset.mid);
+  else if (a === 'tsout') openOut(b.dataset.u);
   else if (a === 'gomatch') { const id = b.dataset.id; tab = 'matches'; ls('tab', tab); mf = 'ours'; ls('mf', mf); open[id] = true; justOpened = id; navAnim = 'fwd'; render(); const c = document.querySelector(`#app .mhead[data-id="${id}"]`); if (c) setTimeout(() => { c.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'start' }); flash(c.closest('.card')) }, 120) }
   else if (a === 'tview') { tv = b.dataset.v; ls('tv', tv); navAnim = 'seg'; render() }
   else if (a === 'bkopen') { mfPrev = mf === 'bracket' ? 'ours' : mf; mf = 'bracket'; ls('mf', mf); navAnim = 'fwd'; render() }
   else if (a === 'bkback') { mf = mfPrev || 'ours'; ls('mf', mf); navAnim = 'back'; render() }
-  else if (a === 'rkview') { rkv = b.dataset.v; ls('rkv', rkv); render() }
+  else if (a === 'rklayout') { if (menuFor === b) { closeMenu(); return } showMenu(b, RK_LAYOUTS.map(([v, l]) => ({ v, html: esc(l), sel: v === rkv })), v => { if (v === rkv) return; rkv = v; ls('rkv', rkv); render() }, false) }
   else if (a === 'rksort') { rks = b.dataset.v; ls('rks', rks); render() }
+  else if (a === 'skview') { if (menuFor === b) { closeMenu(); return } const scNow = stDoc() ? sks : 'event'; showMenu(b, [['scope:season', 'Show: Season best'], ['scope:event', 'Show: This event'], ['sort:c', 'Sort: Combined'], ['sort:d', 'Sort: Driver'], ['sort:p', 'Sort: Auton']].map(([v, l]) => ({ v, html: l, sel: v === 'scope:' + scNow || v === 'sort:' + sko })), v => { const [k, x] = v.split(':'); if (k === 'scope') { sks = x; ls('sks', sks) } else { sko = x; ls('sko', sko) } render() }, false) }
   else if (a === 'sksope') { sks = b.dataset.v; ls('sks', sks); render() }
   else if (a === 'sksort') { sko = b.dataset.v; ls('sko', sko); render() }
   else if (a === 'refstats') refreshStats(true);
@@ -1557,11 +2088,19 @@ document.addEventListener('click', e => {
   else if (a === 'clearmatch') { if (sure(b)) notes('match', b.dataset.id).forEach(n => del('notes', n.id)) }
   else if (a === 'claim') { const t = b.dataset.t; if (name && t) put('notes', claimId(t), { eventId: ev, kind: 'claim', ref: t, by: name, ts: Date.now() }) }
   else if (a === 'unclaim') { del('notes', claimId(b.dataset.t)) }
+  else if (a === 'assign' || a === 'asap') assignDlg(b.dataset.t || '', a === 'asap')
+  else if (a === 'jobdone') { upd('notes', b.dataset.id, { doneAt: Date.now(), doneBy: name }); toast('Marked done') }
+  else if (a === 'jobdel') { if (sure(b)) del('notes', b.dataset.id) }
+  else if (a === 'notifon') notifEnable(b)
+  else if (a === 'notifoff') { ls('notif', ''); pushForget(team, code); render(); toast('Notifications are off on this device') }
+  else if (a === 'notiftest') notifTest()
+  else if (a === 'qall') { qAll = !qAll; render() }
+  else if (a === 'gojobs') { mTeam = null; tab = 'scout'; ls('tab', tab); scTeam = ''; draft = null; navAnim = 'fwd'; render(); scrollTo({ top: 0, behavior: 'instant' }) }
   else if (a === 'startscout') { if (!name || b.dataset.t === US) return; flushDraft(); scTeam = b.dataset.t; loadDraft(scTeam, ''); navAnim = 'fwd'; render() }
   else if (a === 'scoutfrom') { const t = b.dataset.t; flushDraft(); mTeam = null; tab = 'scout'; ls('tab', tab); if (name && t !== US) { scTeam = t; loadDraft(t, '') } else { scTeam = ''; draft = null } render() }
   else if (a === 'donescout') { flushDraft(); scTeam = ''; draft = null; navAnim = 'back'; render() }
   else if (a === 'resetdraft') { if (sure(b)) { draft = { ...newDraft(scTeam, draft.match), id: draft.id }; saveDraft(0); lastView = ''; render() } }
-  else if (a === 'setname') { flushDraft(); scTeam = ''; draft = null; name = b.dataset.v; ls('name', name); render() }
+  else if (a === 'setname') { flushDraft(); scTeam = ''; draft = null; name = b.dataset.v; ls('name', name); render(); pushSync() }
   else if (a === 'theme') { ls('theme', (ls('theme') || osTheme()) === 'dark' ? 'light' : 'dark'); applyTheme() }
   else if (a === 'rate') { // update in place so the choice eases across instead of the whole form redrawing
     const f = b.dataset.f; draft[f] = draft[f] == +b.dataset.v ? 0 : +b.dataset.v;
@@ -1584,10 +2123,16 @@ document.addEventListener('input', e => {
   else if (t.dataset.draft) { drafts[t.dataset.draft] = t.value; t.closest('.composer').classList.toggle('has', !!t.value.trim()) }
   else if (t.id === 'tsearch') { tq = t.value; filt(tq) }
   else if (t.id === 'ebq') { EB.q = t.value; clearTimeout(ebT); ebT = setTimeout(ebLoad, 350) }
+  else if (t.id === 'evstream') {
+    const id = ev, val = t.value.trim(), ok = !val || webUrl(val), msg = $('#streammsg');
+    if (msg) msg.textContent = ok ? '' : 'That doesn’t look like a link. It should start with https://';
+    clearTimeout(linkT); if (ok) linkT = setTimeout(() => { upd('events', id, { stream: val ? webUrl(val) : '' }); if (msg) msg.textContent = val ? 'Saved. The Watch button on the Event home uses this link.' : 'Cleared.' }, 600)
+  }
   else if (t.id === 'evlink') { const id = ev, val = t.value.trim(); clearTimeout(linkT); linkT = setTimeout(() => upd('events', id, { link: val }), 600) }
 });
 document.addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'n_rem') { ls('nrem', t.checked ? '1' : '0'); pushSync(); render(); return }
   if (t.id === 'w_saved') { const b = document.querySelector('[data-act=wdone]'); if (b) b.disabled = !t.checked; return }
   if (t.dataset.f && draft && tab === 'scout') { draft[t.dataset.f] = t.value; saveDraft(0) }
 });
@@ -1622,7 +2167,7 @@ document.addEventListener('pointerdown', e => {
 document.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('.tap[role=button]')) { e.preventDefault(); e.target.click(); return }
   if (e.key !== 'Enter') return;
-  const go = { codein: 'login', w_team: 'login', w_spec: 'spectate', w_new: 'wlookup', w_rc: 'rcgo', w_rk: 'rcgo', myname: 'addname', newscout: 'addscout' }[e.target.id];
+  const go = { codein: 'login', w_team: 'login', w_spec: 'spectate', w_new: 'wlookup', w_rc: 'rcgo', w_rk: 'rcgo', myname: 'addname', newscout: 'addscout', tsin: 'tsfind' }[e.target.id];
   if (go) { e.preventDefault(); document.querySelector(`[data-act=${go}]`)?.click() }
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushDraft(); else if (signedIn()) { flush(); pull() } });

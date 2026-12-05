@@ -1,6 +1,7 @@
 // Recon API: a Cloudflare Pages Function that answers everything under /api/*.
 // Data lives in one D1 table, docs(collection, id, json) (see schema.sql). Bindings: DB (D1), ROBOTEVENTS_KEY,
-// TEAM_CODE, ADMIN_CODE, LEGACY_TEAM, LEGACY_TEAM_NAME.
+// TEAM_CODE, ADMIN_CODE, LEGACY_TEAM, LEGACY_TEAM_NAME, YOUTUBE_KEY (optional: match jumping in YouTube streams),
+// VAPID_PUBLIC_KEY + VAPID_PRIVATE_KEY (optional: push notifications), VAPID_SUBJECT (optional).
 
 const COLS = ["events", "teams", "matches", "notes", "config", "rankings", "stats"];
 const IDOK = /^[A-Za-z0-9_.\-]{1,200}$/;
@@ -79,16 +80,25 @@ async function photoCleanup(db, rec) {
 // that counts its fetches and stops with a clear message before the platform would cut it off with an opaque error.
 const FETCH_MAX = 48;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// where a team is from, as VEX Events lists it (city is the suburb or town)
+const teamPlace = (t) => { const l = t.location || {}; return { city: l.city || "", region: l.region || "", country: l.country || "" }; };
+const placeText = (p) => [p.city, p.region, p.country].filter(Boolean).join(", ");
+
 function client(env) {
-  let used = 0;
+  let used = 0, limited = 0; // limited = seconds VEX Events asked us to wait (it allows about 100 requests a minute)
   async function re(p, tries = 0) {
     const key = env.ROBOTEVENTS_KEY;
     if (!key) throw new Error("ROBOTEVENTS_KEY is not set in Cloudflare");
+    if (limited > 3) throw new Error("RobotEvents said 429"); // already told to wait: don't spend more requests
     if (used >= FETCH_MAX) throw new Error("That needs more VEX Events requests than one call can make. Try again; if it keeps happening the event is too big for the free plan.");
     used++;
     const r = await fetch(RE + p, { headers: { Authorization: "Bearer " + key, Accept: "application/json" } });
     // rate limited: wait a moment and try again (the season stats make a lot of requests)
-    if (r.status === 429 && tries < 3) { await sleep(Math.min((+r.headers.get("retry-after") || tries + 1) * 1000, 3000)); return re(p, tries + 1); }
+    if (r.status === 429) {
+      const wait = +r.headers.get("retry-after") || tries + 1;
+      if (wait > 3 || tries >= 3) { limited = Math.max(limited, Math.min(wait, 90)); throw new Error("RobotEvents said 429"); } // a long wait: tell the phone to come back later
+      await sleep(wait * 1000); return re(p, tries + 1);
+    }
     if (!r.ok) throw new Error("RobotEvents said " + r.status);
     return r.json();
   }
@@ -101,13 +111,152 @@ function client(env) {
     }
     return out;
   }
-  return { re, all, left: () => FETCH_MAX - used, hasKey: !!env.ROBOTEVENTS_KEY };
+  async function page(url) { // a plain web page (no API key), counted like the API calls
+    if (used >= FETCH_MAX) throw new Error("Out of requests for this call");
+    used++;
+    const r = await fetch(url, { headers: { Accept: "text/html" } });
+    if (!r.ok) throw new Error(url + " said " + r.status);
+    return r.text();
+  }
+  async function yt(p) { // the YouTube Data API (free key in YOUTUBE_KEY), counted like the rest
+    if (!env.YOUTUBE_KEY) throw new Error("YOUTUBE_KEY is not set in Cloudflare");
+    if (used >= FETCH_MAX) throw new Error("Out of requests for this call");
+    used++;
+    const r = await fetch(YT + p + (p.includes("?") ? "&" : "?") + "key=" + encodeURIComponent(env.YOUTUBE_KEY), { headers: { Accept: "application/json" } });
+    if (!r.ok) throw new Error("YouTube said " + r.status);
+    return r.json();
+  }
+  return { re, all, page, yt, limited: () => limited, left: () => FETCH_MAX - used, hasKey: !!env.ROBOTEVENTS_KEY, hasYt: !!env.YOUTUBE_KEY };
+}
+
+// ---------- Livestreams ----------
+// The VEX Events API has no webcast field, but VEX Events publishes every event partner's webcast link on one public page,
+// https://events.vex.com/webcasts (a table: event with its code, start, end, webcast link; events that haven't ended yet).
+// One fetch covers every event, so the parsed list is shared by all teams in "_cache/webcasts" and fetched again at most every
+// WEBCAST_TTL. An event drops off that page once it is over, so each event keeps the link it was last given (e.webcast).
+const WEBCASTS = "https://events.vex.com/webcasts";
+const WEBCAST_TTL = 20 * 60000, WEBCAST_RETRY = 5 * 60000, WEBCAST_EVERY = 15 * 60000;
+const unent = (s) => s.replace(/&amp;/g, "&").replace(/&#0?39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+const webUrl = (u) => { try { const x = new URL(String(u || "").trim()); return /^https?:$/.test(x.protocol) && x.href.length <= 600 ? x.href : ""; } catch (err) { return ""; } };
+function parseWebcasts(html) {
+  const map = {};
+  for (const row of html.split(/<tr[\s>]/i).slice(1)) {
+    const td = row.split(/<td[\s>]/i).slice(1);
+    if (td.length < 4) continue;
+    const sku = (td[0].match(SKU_IN) || [])[0], href = (td[3].match(/href="([^"]+)"/i) || [])[1], url = href && webUrl(unent(href));
+    if (sku && url) map[sku.toUpperCase()] = url;
+  }
+  return map;
+}
+// The webcasts list (refetched when stale). Every good read is also merged into "_cache/wchist", which never forgets an event,
+// so a team's streams can still be found after its events are over and have dropped off the page.
+async function webcastDoc(db, x) {
+  const cache = new Store(db, "", "_cache");
+  let doc = await cache.get("webcasts");
+  if (!doc || Date.now() - doc.t > (doc.ok ? WEBCAST_TTL : WEBCAST_RETRY)) {
+    try {
+      const map = parseWebcasts(await x.page(WEBCASTS));
+      if (!Object.keys(map).length) throw new Error("no webcasts found on the page");
+      doc = { t: Date.now(), ok: true, map };
+      const h = (await cache.get("wchist")) || { map: {} };
+      if (Object.entries(map).some(([k, v]) => h.map[k] !== v)) await cache.set("wchist", { t: Date.now(), map: { ...h.map, ...map } });
+    } catch (err) { doc = { t: Date.now(), ok: false, map: (doc && doc.map) || {} }; } // keep the last good list, try again in a few minutes
+    await cache.set("webcasts", doc);
+  }
+  return doc;
+}
+// The webcast link VEX Events lists for this event: a URL, "" when it isn't listed, or null when the list couldn't be read.
+async function webcastFor(db, x, sku) {
+  const doc = await webcastDoc(db, x);
+  return doc.map[sku] !== undefined ? doc.map[sku] : doc.ok ? "" : null;
+}
+
+// ---------- Match jumping ----------
+// Recon jumps to a match in a YouTube stream the same way VEX Match Jumper does: YouTube records when a live stream actually
+// started (liveStreamingDetails.actualStartTime), VEX Events records when each match started, and the stream runs in real time,
+// so a match sits (match start - stream start) seconds into the recording. No calibration per stream. The webcast link is often a
+// channel rather than one video (and multi-day events stream one video per day), so for a channel Recon reads its uploads and keeps
+// every live stream that started around the event. Needs a free YouTube Data API key (YOUTUBE_KEY); each look-up costs about 3 of
+// its 10,000 free daily units, and the result is shared by every team in "_cache" for VOD_TTL. Vimeo isn't covered: it doesn't say
+// when a live stream started without an owner's API access, so Vimeo events keep the VEX Match Jumper link.
+const YT = "https://www.googleapis.com/youtube/v3";
+const VOD_TTL = 10 * 60000, VOD_RETRY = 5 * 60000, VOD_EVERY = 10 * 60000, VOD_KEEP = 7 * 864e5;
+// What a YouTube link points at: one video, a channel (by id, @handle or old username), a playlist, or a custom /c/ page
+function ytLink(u) {
+  let x; try { x = new URL(u); } catch (err) { return null; }
+  const h = x.hostname.replace(/^(www|m)\./, ""), p = x.pathname;
+  if (h === "youtu.be") { const v = p.slice(1, 12); return /^[\w-]{11}$/.test(v) ? { video: v } : null; }
+  if (!/(^|\.)youtube\.com$/.test(h)) return null;
+  const v = x.searchParams.get("v") || (p.match(/^\/(?:live|embed|shorts)\/([\w-]{11})/) || [])[1];
+  if (v && /^[\w-]{11}$/.test(v)) return { video: v };
+  const list = x.searchParams.get("list"); if (list && /^[\w-]{10,64}$/.test(list)) return { list };
+  let m;
+  if ((m = p.match(/^\/channel\/(UC[\w-]{22})/))) return { channel: m[1] };
+  if ((m = p.match(/^\/(@[\w.\-%]{2,100})/))) return { handle: decodeURIComponent(m[1]) };
+  if ((m = p.match(/^\/user\/([\w.\-]{1,100})/))) return { user: m[1] };
+  if ((m = p.match(/^\/(c\/)?([\w.\-]{1,100})\/?/)) && !/^(watch|feed|results|playlist|live|embed|shorts)$/.test(m[2])) return { page: "https://www.youtube.com/" + (m[1] || "") + m[2] };
+  return null;
+}
+// The live streams behind a YouTube link that started between the day before the event and two days after it, oldest first:
+// [{ v: video id, s: actual start (ms), e: actual end (ms, null while live), t: title }]. Throws if YouTube can't be read.
+async function ytVods(x, link, start, end) {
+  const l = ytLink(link); if (!l) return [];
+  const lo = Date.parse(start) - 864e5, hi = Date.parse(end || start) + 3 * 864e5;
+  const ids = new Set(); let list = l.list || null;
+  if (l.video) {
+    ids.add(l.video);
+    const it = ((await x.yt("/videos?part=snippet&id=" + l.video)).items || [])[0]; // its channel, for the other days' streams
+    if (it && it.snippet && it.snippet.channelId) list = "UU" + it.snippet.channelId.slice(2);
+  } else if (l.channel || l.handle || l.user) {
+    const q = l.channel ? "id=" + l.channel : l.handle ? "forHandle=" + encodeURIComponent(l.handle) : "forUsername=" + encodeURIComponent(l.user);
+    const it = ((await x.yt("/channels?part=contentDetails&" + q)).items || [])[0];
+    list = it && it.contentDetails && it.contentDetails.relatedPlaylists && it.contentDetails.relatedPlaylists.uploads;
+  } else if (l.page) { // an old custom URL (/c/name): usually the same as the channel's @handle, else read the channel page for its id
+    const it = ((await x.yt("/channels?part=contentDetails&forHandle=" + encodeURIComponent("@" + l.page.split("/").pop()))).items || [])[0];
+    list = it && it.contentDetails && it.contentDetails.relatedPlaylists && it.contentDetails.relatedPlaylists.uploads;
+    if (!list) {
+      const html = await x.page(l.page), id = (html.match(/"externalId":"(UC[\w-]{22})"/) || html.match(/\/channel\/(UC[\w-]{22})/) || [])[1];
+      if (id) list = "UU" + id.slice(2);
+    }
+  }
+  if (list) { // a channel's uploads come newest first: stop paging once they're older than the event
+    let tok = "";
+    for (let i = 0; i < 3; i++) {
+      const j = await x.yt(`/playlistItems?part=contentDetails&maxResults=50&playlistId=${encodeURIComponent(list)}${tok ? "&pageToken=" + encodeURIComponent(tok) : ""}`);
+      const items = j.items || [];
+      for (const it of items) if (it.contentDetails && it.contentDetails.videoId) ids.add(it.contentDetails.videoId);
+      const last = items.length && Date.parse((items[items.length - 1].contentDetails || {}).videoPublishedAt || "");
+      tok = j.nextPageToken; if (!tok || (last && last < lo - 7 * 864e5)) break;
+    }
+  }
+  const all = [...ids].slice(0, 150), out = [];
+  for (let i = 0; i < all.length; i += 50) {
+    for (const it of (await x.yt("/videos?part=snippet,liveStreamingDetails&id=" + all.slice(i, i + 50).join(","))).items || []) {
+      const d = it.liveStreamingDetails || {}, s = Date.parse(d.actualStartTime || "");
+      if (s && s >= lo && s <= hi) out.push({ v: it.id, s, e: Date.parse(d.actualEndTime || "") || null, t: String((it.snippet && it.snippet.title) || "").slice(0, 140) });
+    }
+  }
+  return out.sort((a, b) => a.s - b.s);
+}
+const hashStr = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33) ^ s.charCodeAt(i); return (h >>> 0).toString(36); };
+// ytVods through the shared cache: the list, or null when YouTube couldn't be read (the last good list is kept and retried soon)
+async function vodsFor(db, x, sku, link, start, end) {
+  const cache = new Store(db, "", "_cache"), key = "vods_" + sku + "_" + hashStr(link);
+  let doc = await cache.get(key);
+  const over = end && Date.now() - Date.parse(end) > 3 * 864e5; // a finished event's videos don't change: keep them for a week
+  if (!doc || Date.now() - doc.t > (doc.ok ? (over ? VOD_KEEP : VOD_TTL) : VOD_RETRY)) {
+    try { doc = { t: Date.now(), ok: true, list: await ytVods(x, link, start, end) }; }
+    catch (err) { doc = { t: Date.now(), ok: false, list: (doc && doc.list) || null, err: String(err.message || err).slice(0, 200) }; }
+    await cache.set(key, doc);
+  }
+  return doc.list;
 }
 
 // A match counts as played when VEX Events marks it scored, or, because some events never set that flag, when it has started and
 // either alliance has points (a match that hasn't started yet reads 0-0).
 const done = (m) => !!m.scored || (!!m.started && (m.alliances || []).some((a) => a.score > 0));
 
+const mLabel = (m) => { const r = m.round, n = m.matchnum; return r === 1 || r === 2 ? PRE[r] + n : r === 5 ? "F" + n : (PRE[r] || "M") + m.instance + "-" + n; };
 // One request per division for matches (a division's matches fit in one page of 250).
 async function matchDocs(x, eid, reid, divs) {
   const docs = [];
@@ -116,10 +265,9 @@ async function matchDocs(x, eid, reid, divs) {
     for (const m of ms) {
       const al = (c) => (m.alliances || []).find((a) => a.color === c);
       const tm = (a) => ((a && a.teams) || []).map((t) => t.team && (t.team.name || t.team.code)).filter(Boolean);
-      const r = m.round, n = m.matchnum;
-      const label = r === 1 || r === 2 ? PRE[r] + n : r === 5 ? "F" + n : (PRE[r] || "M") + m.instance + "-" + n;
+      const r = m.round, n = m.matchnum, label = mLabel(m);
       docs.push([`matches/${eid}_${d}_${r}_${m.instance}_${n}`, {
-        eventId: eid, label, round: r, inst: m.instance || 0, n, order: (BASE[r] ?? 9000) + (m.instance || 0) * 100 + n, // inst = the bracket slot in an elimination round (QF #2), n = which match of that series
+        eventId: eid, mid: m.id || null, label, round: r, inst: m.instance || 0, n, order: (BASE[r] ?? 9000) + (m.instance || 0) * 100 + n, // mid = the match's VEX Events id (VEX Match Jumper links use it), inst = the bracket slot in an elimination round (QF #2), n = which match of that series
         red: tm(al("red")), blue: tm(al("blue")),
         field: m.field ? String(m.field) : "", sched: m.scheduled || null, ran: m.started || null, // field name, scheduled time, time it actually started (as VEX Events gives them, with the venue's UTC offset)
         rs: done(m) && al("red") ? al("red").score : null, bs: done(m) && al("blue") ? al("blue").score : null,
@@ -307,6 +455,70 @@ async function browseEvents(x, scope, rec) {
   return list;
 }
 
+// ---------- one team's streams, across its events ----------
+// Type a team number and Recon lists every event the team entered this season with that event's stream, and the team's matches in
+// it to jump to (VEX Match Jumper's team search does the same, one event at a time). Two kinds of call keep each one small and kind
+// to VEX Events' rate limit: the first lists the events (2 requests, shared by everyone for TSE_TTL), then the phone asks for one
+// event at a time (1 request for the team's matches there, plus the YouTube look-up, which is the same shared one match jumping uses).
+// Where a stream link comes from: the VEX Events Webcasts page, its history (events drop off the page once they end), the
+// VEX Events link any Recon copy of the event already has, or (wins, as on the Event home) a link the asking team pasted itself.
+const TSE_TTL = 30 * 60000, TSM_LIVE = 90000, TSM_DONE = 7 * 864e5;
+const seasonFrom = () => { const d = new Date(), yr = d.getUTCMonth() >= 4 ? d.getUTCFullYear() : d.getUTCFullYear() - 1; return yr + "-05-01"; };
+const qs = (n, from = 1) => Array.from({ length: n }, (_, i) => "?" + (i + from)).join(",");
+async function teamEvents(db, x, number, force) {
+  const cache = new Store(db, "", "_cache"), key = "tse_" + number;
+  let doc = await cache.get(key);
+  if (doc && !force && Date.now() - doc.t < TSE_TTL && doc.from === seasonFrom()) return doc;
+  const j = await x.re("/teams?number%5B%5D=" + encodeURIComponent(number));
+  const list = (j.data || []).filter((t) => tid(t.number) === number);
+  const t = list.find((y) => y.program && y.program.code === "V5RC") || list[0];
+  if (!t) return null;
+  const evs = (await x.all(`/events?team%5B%5D=${t.id}&start=${seasonFrom()}`)).filter((e) => e.sku && !notV5(e));
+  const events = evs.map((e) => ({ sku: e.sku, reid: e.id, name: e.name, start: e.start, end: e.end, link: "" })).sort((a, b) => Date.parse(b.start) - Date.parse(a.start));
+  if (events.length) {
+    let now = {}; try { now = (await webcastDoc(db, x)).map; } catch (err) { /* the history still answers */ }
+    const hist = ((await cache.get("wchist")) || {}).map || {};
+    for (const e of events) e.link = webUrl(now[e.sku] || hist[e.sku] || "");
+    const left = events.filter((e) => !e.link);
+    if (left.length) { // events that ended before the history was kept: a Recon copy may still have the link VEX Events gave it
+      const { results } = await db.prepare(`SELECT id, json_extract(json, '$.webcast') AS w FROM docs WHERE id IN (${qs(left.length)}) AND collection LIKE '%/events' AND json_extract(json, '$.webcast') != ''`).bind(...left.map((e) => e.sku.toLowerCase())).all();
+      const got = {};
+      for (const r of results) { const u = webUrl(r.w); if (u) got[r.id.toUpperCase()] = u; }
+      for (const e of left) if (got[e.sku]) e.link = got[e.sku];
+      if (Object.keys(got).length) await cache.set("wchist", { t: Date.now(), map: { ...got, ...hist } }); // so it's never looked up again
+    }
+  }
+  doc = { t: Date.now(), from: seasonFrom(), team: { number, id: t.id, name: t.team_name || "", org: t.organization || "" }, events };
+  await cache.set(key, doc);
+  return doc;
+}
+// Links the asking team pasted for any of these events (More → Livestream)
+async function ownStreams(db, rec, skus) {
+  if (!rec || !rec.store || !skus.length) return {};
+  const { results } = await db.prepare(`SELECT id, json_extract(json, '$.stream') AS s FROM docs WHERE collection = ?1 AND id IN (${qs(skus.length, 2)})`).bind(rec.store + "/events", ...skus.map((s) => s.toLowerCase())).all();
+  const out = {}; for (const r of results) { const u = webUrl(r.s); if (u) out[r.id.toUpperCase()] = u; }
+  return out;
+}
+// The team's matches at one event (one request), shared for a week once the event is over and for TSM_LIVE while it's on
+async function teamEventMatches(db, x, team, ev) {
+  const cache = new Store(db, "", "_cache"), key = "tsm_" + ev.sku + "_" + team.number;
+  const over = Date.now() - Date.parse(ev.end || ev.start) > 2 * 864e5;
+  let doc = await cache.get(key);
+  if (!doc || Date.now() - doc.t > (over ? TSM_DONE : TSM_LIVE)) {
+    const ms = await x.all(`/teams/${team.id}/matches?event%5B%5D=${ev.reid}`);
+    const list = ms.map((m) => {
+      const al = (c) => (m.alliances || []).find((a) => a.color === c);
+      const tm = (a) => ((a && a.teams) || []).map((t) => t.team && (t.team.name || t.team.code)).filter(Boolean);
+      const r = m.round, n = m.matchnum, dv = (m.division && m.division.id) || 1;
+      return { mid: m.id || null, label: mLabel(m), order: dv * 1e5 + (BASE[r] ?? 9000) + (m.instance || 0) * 100 + n, red: tm(al("red")), blue: tm(al("blue")),
+        sched: m.scheduled || null, ran: m.started || null, rs: done(m) && al("red") ? al("red").score : null, bs: done(m) && al("blue") ? al("blue").score : null };
+    }).sort((a, b) => (Date.parse(a.ran || a.sched || "") || 9e15) - (Date.parse(b.ran || b.sched || "") || 9e15) || a.order - b.order);
+    doc = { t: Date.now(), list };
+    await cache.set(key, doc);
+  }
+  return doc.list;
+}
+
 // ---------- season stats (skills, season record, awards) ----------
 // Per team, from the whole season (not just this event): the best driver / programming skills score at each event,
 // the ranking row at each event and the awards. Boiled down to a compact entry so the phones stay light.
@@ -356,19 +568,130 @@ function summarize(t, sk, rk, aw) {
   };
 }
 
+// A team's season is the same whichever event it's shown at, so a finished entry is kept in a shared cache (one row per team and
+// season) and reused by every event, and by every team using Recon. VEX Events allows about 100 requests a minute and a team costs
+// 3, so a big event can't be loaded in one go; teams already in the cache cost nothing.
+const TS_FRESH = 3 * 3600e3;
+const tsKey = (season, n) => "ts_" + season + "_" + n;
+const curOf = (e, reid) => { const c = (e.sh || []).find((z) => z.id === reid); return c ? { d: c.d, p: c.p, da: c.da, pa: c.pa } : null; };
+const withHere = (e, t, reid) => ({ ...e, n: t.number, loc: t.loc, gr: t.gr, rb: t.rb, cur: curOf(e, reid) });
+
 async function teamStats(x, t, season, reid) {
   const q = "?season%5B%5D=" + season;
-  const [sk, rk, aw] = await Promise.all([
-    x.all(`/teams/${t.id}/skills${q}`).catch(() => null),
-    x.all(`/teams/${t.id}/rankings${q}`).catch(() => null),
-    x.all(`/teams/${t.id}/awards${q}`).catch(() => null),
-  ]);
+  // a request that fails (a hiccup) is tried once more after a moment, so one failure doesn't leave a team with "no skills" when it
+  // really has some. A rate limit isn't retried here: the phone is told how long to wait instead.
+  const get = (p) => x.all(p).catch(() => (x.limited() ? null : sleep(1200).then(() => x.all(p)).catch(() => null)));
+  const [sk, rk, aw] = await Promise.all([get(`/teams/${t.id}/skills${q}`), get(`/teams/${t.id}/rankings${q}`), get(`/teams/${t.id}/awards${q}`)]);
   if (!sk && !rk && !aw) return { n: t.number, loc: t.loc, gr: t.gr, rb: t.rb, err: 1 };
-  return summarize({ ...t, reid }, sk, rk, aw);
+  return { ...summarize({ ...t, reid }, sk, rk, aw), at: Date.now() };
+}
+
+// ---------- notifications (Web Push) ----------
+// Phones that turn notifications on send their push subscription here; it is kept in the team's own "<store>/push" collection
+// (not in COLS, so it never rides along with /state), tagged with the scout name the phone uses. Recon sends a push when someone
+// is given a scouting job (or a team is pushed as ASAP), and a heads-up a few minutes before an assigned team plays. Pushes are
+// encrypted for the phone (RFC 8291, aes128gcm) and signed with the server's VAPID key (RFC 8292), all with Web Crypto, so there is
+// nothing to install. Needs VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY (see README); without them push is simply off and phones fall
+// back to in-app alerts. Pages Functions have no timer, so the match heads-up rides on the quick refresh the open phones already make.
+const PUSH_MAX_SUBS = 80, PUSH_PER_CALL = 20, REMIND_MIN = 12;
+const b64u = (buf) => { let s = ""; for (const c of new Uint8Array(buf)) s += String.fromCharCode(c); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const unb64u = (s) => Uint8Array.from(atob(String(s).replace(/-/g, "+").replace(/_/g, "/") + "===".slice((String(s).length + 3) % 4)), (c) => c.charCodeAt(0));
+const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
+const pushReady = (env) => !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY);
+let VAPID = null; // { pub, key } imported once per server instance
+async function vapidKey(env) {
+  if (VAPID && VAPID.pub === env.VAPID_PUBLIC_KEY) return VAPID.key;
+  const p = unb64u(env.VAPID_PUBLIC_KEY);
+  const key = await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", x: b64u(p.slice(1, 33)), y: b64u(p.slice(33, 65)), d: env.VAPID_PRIVATE_KEY, ext: true }, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  VAPID = { pub: env.VAPID_PUBLIC_KEY, key };
+  return key;
+}
+async function vapidAuth(env, endpoint) {
+  const h = b64u(enc.encode(JSON.stringify({ typ: "JWT", alg: "ES256" })));
+  const c = b64u(enc.encode(JSON.stringify({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: env.VAPID_SUBJECT || "https://vexrecon.pages.dev" })));
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, await vapidKey(env), enc.encode(h + "." + c));
+  return "vapid t=" + h + "." + c + "." + b64u(sig) + ", k=" + env.VAPID_PUBLIC_KEY;
+}
+async function hkdf(salt, ikm, info, len) {
+  const k = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info }, k, len * 8));
+}
+async function pushBody(keys, text) { // RFC 8291: one aes128gcm record for the subscription's keys
+  const ua = unb64u(keys.p256dh), auth = unb64u(keys.auth);
+  const eph = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const asPub = new Uint8Array(await crypto.subtle.exportKey("raw", eph.publicKey));
+  const uaKey = await crypto.subtle.importKey("raw", ua, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: uaKey }, eph.privateKey, 256));
+  const ikm = await hkdf(auth, shared, cat(enc.encode("WebPush: info\0"), ua, asPub), 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(salt, ikm, enc.encode("Content-Encoding: aes128gcm\0"), 16), nonce = await hkdf(salt, ikm, enc.encode("Content-Encoding: nonce\0"), 12);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["encrypt"]), cat(enc.encode(text), new Uint8Array([2]))));
+  const head = new Uint8Array(21); head.set(salt); new DataView(head.buffer).setUint32(16, 4096); head[20] = 65;
+  return cat(head, asPub, ct);
+}
+// Send one notification ({ title, body, tag, url }) to one subscription. Returns the push service's status code.
+async function pushOne(env, sub, msg, ttl = 3600) {
+  const r = await fetch(sub.endpoint, { method: "POST", body: await pushBody(sub.keys, JSON.stringify(msg)), headers: {
+    Authorization: await vapidAuth(env, sub.endpoint), "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream", TTL: String(ttl), Urgency: "high" } });
+  return r.status;
+}
+const pushSubs = async (db, rec) => (await db.prepare("SELECT id, json FROM docs WHERE collection = ?1").bind(rec.store + "/push").all()).results.map((r) => ({ id: r.id, ...JSON.parse(r.json) }));
+// Send to the team's phones that `pick` chooses; forgets subscriptions the push service says are gone. Returns how many went out.
+async function pushTo(env, db, rec, pick, msg, max = PUSH_PER_CALL) {
+  if (!pushReady(env) || max < 1) return 0;
+  const subs = (await pushSubs(db, rec)).filter((s) => s.on !== false && pick(s)).slice(0, max);
+  let n = 0;
+  await Promise.all(subs.map(async (s) => {
+    try {
+      const st = await pushOne(env, s, msg);
+      if (st === 404 || st === 410) await db.prepare("DELETE FROM docs WHERE collection = ?1 AND id = ?2").bind(rec.store + "/push", s.id).run();
+      else if (st < 300) n++;
+    } catch (err) { /* one phone failing never stops the rest */ }
+  }));
+  return n;
+}
+// A scouting job ("assign" note) was saved: tell the scout it's for, or everyone else when it's for anyone. Only for a new job
+// (each assign gets a new ts), never for edits such as marking it done.
+async function pushJob(env, db, rec, prev, a) {
+  if (!pushReady(env) || a.doneAt || (prev && prev.ts === a.ts) || (a.to && a.to === a.by)) return;
+  const team = String(a.ref || ""), nm = a.refName ? " (" + String(a.refName).slice(0, 40) + ")" : "", note = String(a.note || "").slice(0, 120);
+  await pushTo(env, db, rec, (s) => (a.to ? s.name === a.to : s.name !== a.by), {
+    title: a.asap ? "Scout " + team + " ASAP" : "Scout " + team,
+    body: (a.by || "Someone") + (a.to ? " asked you" : " asked the team") + " to scout " + team + nm + (note ? ": “" + note + "”" : "."),
+    tag: "job-" + a.eventId + "-" + team, url: "/?tab=scout",
+  });
+}
+// On the quick refresh: a heads-up to each scout whose assigned team plays within REMIND_MIN minutes (once per job and match).
+async function remindSoon(env, db, rec, store, eid, ms, budget) {
+  if (!pushReady(env) || budget < 1) return;
+  const rk = "_rem_" + eid, st = (await store.get(rk)) || { t: 0, sent: [] };
+  if (Date.now() - st.t < 60000) return;
+  st.t = Date.now();
+  const { results } = await db.prepare("SELECT id, json_extract(json, '$.kind') AS k, json_extract(json, '$.ref') AS ref, json_extract(json, '$.by') AS by_, json_extract(json, '$.to') AS to_, json_extract(json, '$.ts') AS ts, json_extract(json, '$.ut') AS ut, json_extract(json, '$.doneAt') AS d FROM docs WHERE collection = ?1 AND json_extract(json, '$.eventId') = ?2 AND json_extract(json, '$.kind') IN ('assign', 'scout')").bind(rec.store + "/notes", eid).all();
+  const scouts = results.filter((r) => r.k === "scout"), now = Date.now();
+  const open = results.filter((r) => r.k === "assign" && r.to_ && !r.d && !scouts.some((s) => s.ref === r.ref && s.by_ === r.to_ && (s.ut || s.ts) >= r.ts));
+  for (const a of open) {
+    if (budget < 1) break;
+    const next = ms.map((x) => x[1]).filter((m) => (m.red.includes(a.ref) || m.blue.includes(a.ref)) && m.rs == null && !m.ran && m.sched)
+      .map((m) => ({ m, dt: Date.parse(m.sched) - now })).filter((x) => x.dt <= REMIND_MIN * 60000 && x.dt > -5 * 60000).sort((p, q) => p.dt - q.dt)[0];
+    if (!next) continue;
+    const key = a.id + "|" + next.m.label;
+    if (st.sent.includes(key)) continue;
+    st.sent = [...st.sent.slice(-199), key];
+    const mins = Math.max(0, Math.round(next.dt / 60000)), f = String(next.m.field || "");
+    budget -= await pushTo(env, db, rec, (s) => s.name === a.to_ && s.rem !== false, {
+      title: a.ref + " plays soon",
+      body: next.m.label + (f ? (/^\d+$/.test(f) ? " on Field " + f : " on " + f) : "") + (mins ? ", in about " + mins + " min." : ", starting now.") + " You’re scouting them" + (a.by_ && a.by_ !== a.to_ ? " for " + a.by_ : "") + ".",
+      tag: "rem-" + a.ref + "-" + next.m.label, url: "/?tab=scout",
+    }, budget);
+  }
+  await store.set(rk, st);
 }
 
 // ---------- the API ----------
-export async function onRequest({ request: req, env }) {
+export async function onRequest(ctx) {
+  const { request: req, env } = ctx;
+  const later = (p) => { const q = p.catch(() => {}); if (ctx.waitUntil) ctx.waitUntil(q); else return q; }; // work that can finish after the answer is sent (pushes)
   const path = new URL(req.url).pathname.replace(/^\/api/, "");
   const db = env.DB;
   if (!db) return json({ error: "The D1 database isn't connected. Add a D1 binding named DB to the Pages project." }, 500);
@@ -381,7 +704,13 @@ export async function onRequest({ request: req, env }) {
       const reg = new Store(db, "", "_registry");
       if (path === "/admin") { // owner-only: reset a team's code or remove it (for squatted team numbers)
         const ADMIN = env.ADMIN_CODE;
-        if (!ADMIN || !same(body.adminCode, ADMIN)) return json({ error: "Wrong admin code" }, 401);
+        const af = (await reg.get("_afail")) || { n: 0, t: 0 }, fresh = Date.now() - af.t < 10 * 60000;
+        if (fresh && af.n >= 5) return json({ error: "Too many wrong admin codes. Try again in a few minutes." }, 429);
+        if (!ADMIN || !same(body.adminCode, ADMIN)) {
+          await reg.set("_afail", { n: fresh ? af.n + 1 : 1, t: Date.now() });
+          return json({ error: "Wrong admin code" }, 401);
+        }
+        if (af.n) await reg.delete("_afail");
         const number = tid(body.team), rec = await reg.get(number);
         if (!rec) return json({ error: "No such team" }, 404);
         if (body.action === "reset") { const code = newCode(); await reg.set(number, { ...rec, norm: true, ...(await hashCode(code)) }); return json({ ok: true, code }); }
@@ -425,7 +754,7 @@ export async function onRequest({ request: req, env }) {
   const { rec, reg, store } = a;
   // _v changes on every write (so teammates re-download); _pv only when something a spectator can see changed (not notes or settings)
   const bump = async (publicToo = true) => { const v = { v: Date.now() }; await store.set("_v", v); if (publicToo) await store.set("_pv", v); };
-  if (spec && !["/login", "/version", "/state", "/import"].includes(path)) return json({ error: "Spectators can only look" }, 403);
+  if (spec && !["/login", "/version", "/state", "/import", "/streams"].includes(path)) return json({ error: "Spectators can only look" }, 403);
 
   try {
     if (path === "/login") return json({ ok: true, team: pub(rec), spectator: spec });
@@ -488,10 +817,34 @@ export async function onRequest({ request: req, env }) {
 
     const body = req.method === "POST" ? await req.json() : {};
 
+    if (path === "/streams") { // one team's streams across its events: { team } lists the events, { team, sku } gives one event's matches
+      const number = tid(body.team);
+      if (!TEAM_NUM.test(number)) return json({ error: "That doesn't look like a VEX team number (e.g. 52111A)" }, 400);
+      try {
+        const doc = await teamEvents(db, x, number, !!body.force && !body.sku);
+        if (!doc) return json({ error: "No VEX team " + number + " on VEX Events." }, 404);
+        const own = spec ? {} : await ownStreams(db, rec, doc.events.map((e) => e.sku));
+        const linkOf = (e) => own[e.sku] || e.link || "";
+        if (!body.sku) return json({ ok: true, team: { number, name: doc.team.name, org: doc.team.org }, yt: x.hasYt,
+          events: doc.events.map((e) => ({ sku: e.sku, name: e.name, start: e.start, end: e.end, link: linkOf(e), own: !!own[e.sku] })) });
+        const ev = doc.events.find((e) => e.sku === String(body.sku).toUpperCase());
+        if (!ev) return json({ error: "Team " + number + " isn't listed at that event." }, 404);
+        const list = await teamEventMatches(db, x, doc.team, ev), link = linkOf(ev);
+        let vods = null;
+        if (x.hasYt && ytLink(link) && list.some((m) => m.ran)) vods = await vodsFor(db, x, ev.sku, link, ev.start, ev.end);
+        return json({ ok: true, sku: ev.sku, link, matches: list, vods: vods || [], ytok: vods !== null });
+      } catch (err) {
+        if (x.limited()) return json({ ok: true, wait: x.limited() }); // VEX Events asked us to slow down: the phone waits and asks again
+        throw err;
+      }
+    }
+
     if (path === "/doc") {
       const { col, id, data, mode } = body;
       if (!COLS.includes(col) || !IDOK.test(id || "")) return json({ error: "Bad request" }, 400);
       const key = col + "/" + id;
+      const job = col === "notes" && mode !== "delete" && mode !== "update" && data && data.kind === "assign"; // a scouting job: may notify
+      const prev = job ? await store.get(key) : null;
       if (mode === "delete") await store.delete(key);
       else {
         if (JSON.stringify(data || {}).length > 100000) return json({ error: "Too big" }, 400);
@@ -501,7 +854,32 @@ export async function onRequest({ request: req, env }) {
         } else await store.set(key, data || {});
       }
       await bump(col !== "notes" && col !== "config");
+      if (job) await later(pushJob(env, db, rec, prev, data));
       return json({ ok: true });
+    }
+
+    // Notifications: GET says whether push is set up (and the key phones subscribe with); POST saves this phone's subscription
+    // with the scout name it uses ({ sub, name, rem }), removes it ({ endpoint, off: true }) or sends it a test ({ endpoint, test: true }).
+    if (path === "/push") {
+      if (req.method !== "POST") return json({ ok: true, key: pushReady(env) ? env.VAPID_PUBLIC_KEY : "" });
+      const ep = String((body.sub && body.sub.endpoint) || body.endpoint || "");
+      if (!/^https:\/\/[^\s]{10,800}$/.test(ep)) return json({ error: "Bad request" }, 400);
+      const id = b64u(await crypto.subtle.digest("SHA-256", enc.encode(ep))).slice(0, 32).replace(/[^A-Za-z0-9_-]/g, "x"), col = rec.store + "/push";
+      if (body.off) { await store.delete("push/" + id); return json({ ok: true }); }
+      if (body.test) {
+        const s = await store.get("push/" + id);
+        if (!s) return json({ error: "This phone isn’t signed up for notifications. Turn them off and on again." }, 404);
+        if (!pushReady(env)) return json({ error: "Push isn’t set up on the server." }, 503);
+        const st = await pushOne(env, s, { title: "Recon notifications work", body: "You’ll get scouting jobs, ASAP requests and match heads-ups here.", tag: "test", url: "/?tab=scout" });
+        if (st === 404 || st === 410) { await store.delete("push/" + id); return json({ error: "Your phone dropped this subscription. Turn notifications off and on again." }, 410); }
+        return st < 300 ? json({ ok: true }) : json({ error: "The push service said " + st }, 502);
+      }
+      const k = body.sub && body.sub.keys;
+      if (!k || !/^[A-Za-z0-9_-]{80,100}$/.test(k.p256dh || "") || !/^[A-Za-z0-9_-]{16,30}$/.test(k.auth || "")) return json({ error: "Bad request" }, 400);
+      const n = await db.prepare("SELECT COUNT(*) AS n FROM docs WHERE collection = ?1 AND id != ?2").bind(col, id).first("n");
+      if (n >= PUSH_MAX_SUBS) await db.prepare("DELETE FROM docs WHERE collection = ?1 AND id IN (SELECT id FROM docs WHERE collection = ?1 ORDER BY json_extract(json, '$.t') LIMIT ?2)").bind(col, n - PUSH_MAX_SUBS + 1).run();
+      await store.set("push/" + id, { endpoint: ep, keys: { p256dh: k.p256dh, auth: k.auth }, name: String(body.name || "").slice(0, 30), rem: body.rem !== false, on: true, t: Date.now() });
+      return json({ ok: true, push: pushReady(env) });
     }
 
     // Robot photos: /photos lists a team's photos at an event, /photo adds or deletes one. Never part of /state.
@@ -537,7 +915,7 @@ export async function onRequest({ request: req, env }) {
       const res = await db.batch([
         store.drop("events/" + eid),
         ...["teams", "matches", "notes", "rankings", "stats", "photos"].map((c) => del.bind(rec.store + "/" + c, eid)),
-        ...["_mh_", "_imp_", "_rk_", "_stl_"].map((p) => store.drop(p + eid)),
+        ...["_mh_", "_imp_", "_rk_", "_stl_", "_wc_", "_rem_", "_vd_"].map((p) => store.drop(p + eid)),
       ]);
       const deleted = res.slice(0, 7).reduce((n, r) => n + ((r.meta && r.meta.changes) || 0), 0);
       await bump();
@@ -557,26 +935,49 @@ export async function onRequest({ request: req, env }) {
         const lk = await store.get(lockKey);
         if (lk && Date.now() - lk.t < 90000) return json({ ok: true, busy: true });
         const cur = await store.get("stats/" + eid);
-        if (!body.force && cur && cur.t && Date.now() - cur.t < 600000) return json({ ok: true, fresh: true, done: true });
-        const teams = await x.all(`/events/${evDoc.reid}/teams`);
-        let season = evDoc.season;
-        if (!season) { const one = await x.re("/events/" + evDoc.reid); season = one.season && one.season.id; }
+        const incomplete = cur && cur.teams && Object.values(cur.teams).some((r) => r.err || r.part);
+        if (!body.force && cur && cur.t && !incomplete && Date.now() - cur.t < 600000) return json({ ok: true, fresh: true, done: true });
+        let teams, season = evDoc.season;
+        try {
+          teams = await x.all(`/events/${evDoc.reid}/teams`);
+          if (!season) { const one = await x.re("/events/" + evDoc.reid); season = one.season && one.season.id; }
+        } catch (err) {
+          if (x.limited()) return json({ ok: true, done: false, next: 0, total: 0, wait: x.limited() }); // told to slow down: come back after the wait
+          throw err;
+        }
         if (!season) return json({ error: "VEX Events didn't say which season this event is in" }, 502);
         lock = {
           t: Date.now(), season,
           roster: teams.map((t) => ({ id: t.id, number: t.number, rb: t.robot_name || "", gr: t.grade || "",
-            loc: t.location ? [t.location.city, t.location.region].filter(Boolean).join(", ") : "" })),
+            loc: placeText(teamPlace(t)) })),
         };
       } else {
         lock = await store.get(lockKey);
         if (!lock || !lock.roster) return json({ error: "The refresh was interrupted. Tap Refresh to start again." }, 409);
       }
       const slice = lock.roster.slice(off, off + CHUNK);
-      const res = await Promise.all(slice.map((t) => teamStats(x, t, lock.season, evDoc.reid)));
       const doc = (await store.get("stats/" + eid)) || {};
-      doc.eventId = eid; doc.season = lock.season; doc.teams = doc.teams || {};
+      const shared = new Store(db, "", "_cache"), maxAge = body.force ? 120000 : TS_FRESH;
+      const fresh = (r) => r && !r.err && !r.part && r.at && Date.now() - r.at < maxAge;
+      // a team that loaded completely is kept (this event's copy, or the shared one from any other event); only the rest are fetched
+      const have = doc.season === lock.season ? doc.teams || {} : {};
+      const need = slice.filter((t) => !fresh(have[t.number]));
+      const cached = need.length ? await shared.getMany(need.map((t) => tsKey(lock.season, t.number))) : [];
+      const loaded = []; // fetched from VEX Events just now
+      const res = await Promise.all(slice.map(async (t) => {
+        if (fresh(have[t.number])) return have[t.number];
+        const c = cached[need.indexOf(t)];
+        if (fresh(c)) return withHere(c, t, evDoc.reid);
+        const r = await teamStats(x, t, lock.season, evDoc.reid);
+        if (r.at && !r.part) loaded.push(r);
+        return r;
+      }));
+      if (loaded.length) await shared.setMany(loaded.map((r) => [tsKey(lock.season, r.n), { ...r, cur: null }]));
+      doc.eventId = eid; doc.season = lock.season; doc.teams = have;
       for (const r of res) doc.teams[r.n] = r;
-      const next = off + CHUNK, done = next >= lock.roster.length;
+      // VEX Events said to slow down: this chunk stays where it is, and the phone asks for it again after the wait
+      const wait = res.some((r) => r.err || r.part) ? x.limited() : 0;
+      const next = wait ? off : off + CHUNK, done = !wait && next >= lock.roster.length;
       if (done) {
         const here = new Set(lock.roster.map((t) => t.number));
         for (const k of Object.keys(doc.teams)) if (!here.has(k)) delete doc.teams[k]; // team left the event
@@ -585,7 +986,7 @@ export async function onRequest({ request: req, env }) {
       await store.set("stats/" + eid, doc);
       if (done) { await store.delete(lockKey); await bump(); }
       else await store.set(lockKey, { ...lock, t: Date.now() });
-      return json({ ok: true, done, next, total: lock.roster.length });
+      return json({ ok: true, done, next, total: lock.roster.length, ...(wait ? { wait } : {}) });
     }
 
     if (path === "/import") {
@@ -627,8 +1028,39 @@ export async function onRequest({ request: req, env }) {
           } catch (err) { /* keep the skills we have */ }
         }
         if (rkChanged) await store.set("rankings/" + eid, { eventId: eid, list, sk, t: Date.now() });
-        if (changed || rkChanged) await bump();
-        return json({ ok: true, changed: changed || rkChanged, eventId: eid });
+        // The event's livestream link, checked every WEBCAST_EVERY until a day after the event ends (partners often add it late)
+        let wcChanged = false, wcNow = old.webcast || "";
+        const ended = old.end && Date.now() - Date.parse(old.end) > 2 * 864e5;
+        if (!ended && x.left() > 1) {
+          const wk = "_wc_" + eid, wl = await store.get(wk);
+          if (!wl || Date.now() - wl.t > WEBCAST_EVERY) {
+            await store.set(wk, { t: Date.now() });
+            const wc = await webcastFor(db, x, old.sku || sku);
+            if (wc && wc !== old.webcast) { // only ever set or replace it: once the event is over VEX Events stops listing it
+              await db.prepare("UPDATE docs SET json = json_set(json, '$.webcast', ?1) WHERE collection = ?2 AND id = ?3").bind(wc, rec.store + "/events", eid).run();
+              wcChanged = true; wcNow = wc;
+            }
+          }
+        }
+        // The stream's YouTube videos and when each started, for jumping to matches (see ytVods). Checked every VOD_EVERY while the
+        // event is on (new days, end times), straight away when the link changes, and once more after it's over.
+        let vdChanged = false;
+        const link = old.stream || wcNow;
+        if (x.hasYt && x.left() > 7 && ytLink(link) && (!ended || old.vodsrc !== link || !old.vodsdone)) {
+          const vk = "_vd_" + eid, vl = await store.get(vk);
+          if (!vl || Date.now() - vl.t > (old.vodsrc !== link ? 30000 : VOD_EVERY)) {
+            await store.set(vk, { t: Date.now() });
+            const list = await vodsFor(db, x, old.sku || sku, link, old.start, old.end);
+            if (list && (old.vodsrc !== link || JSON.stringify(list) !== JSON.stringify(old.vods || []) || (ended && !old.vodsdone))) {
+              await db.prepare("UPDATE docs SET json = json_set(json, '$.vods', json(?1), '$.vodsrc', ?2, '$.vodsdone', ?3) WHERE collection = ?4 AND id = ?5")
+                .bind(JSON.stringify(list), link, ended ? 1 : 0, rec.store + "/events", eid).run();
+              vdChanged = true;
+            }
+          }
+        }
+        if (changed || rkChanged || wcChanged || vdChanged) await bump();
+        if (pushReady(env)) { try { await later(remindSoon(env, db, rec, store, eid, docs, Math.min(10, x.left()))); } catch (err) { /* reminders never break the refresh */ } }
+        return json({ ok: true, changed: changed || rkChanged || wcChanged || vdChanged, eventId: eid });
       }
 
       // full import: event, teams, matches. Fetches: 1 (event) + team pages + 1 per division (matches), well under 50 for
@@ -644,8 +1076,9 @@ export async function onRequest({ request: req, env }) {
       }]];
       const teams = await x.all(`/events/${e.id}/teams`);
       for (const t of teams)
-        docs.push([`teams/${eid}_${t.number}`, { eventId: eid, number: t.number, name: t.team_name || "", school: t.organization || "" }]);
+        docs.push([`teams/${eid}_${t.number}`, { eventId: eid, number: t.number, name: t.team_name || "", school: t.organization || "", ...teamPlace(t) }]);
       const md = await matchDocs(x, eid, e.id, divs);
+      try { const wc = await webcastFor(db, x, sku); if (wc) docs[0][1].webcast = wc; await store.set("_wc_" + eid, { t: Date.now() }); } catch (err) { /* the quick refresh tries again */ }
       let rd = null;
       if (x.left() > divs.length + 1) { try { rd = await rankDoc(x, eid, e.id, divs); } catch (err) { rd = null; } }
       await store.setMany(rd ? [...docs, ...md, rd] : [...docs, ...md]);

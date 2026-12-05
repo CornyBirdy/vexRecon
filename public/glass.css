@@ -77,7 +77,7 @@ nav button.on{box-shadow:none;background:var(--a-soft);color:var(--accent-text)}
 .hero-pad { padding: 0; }
 
 /* ================= Recon polish: live status, scouts, event finder, welcome, motion ================= */
-:root { --spring: cubic-bezier(0.34, 1.4, 0.64, 1); }
+:root { --spring: var(--ease); }
 
 /* Home status line and the name with Change beside it */
 .live { margin: 0 0 4px; display: flex; align-items: center; gap: 8px; font: 600 13px var(--font); color: var(--ink-muted); }
@@ -142,7 +142,7 @@ nav button.on { background: transparent; box-shadow: none; }
 .navpill { position: absolute; left: 0; top: var(--s-1); height: calc(100% - var(--s-1) * 2); width: 0; opacity: 0; border-radius: var(--r-md); background: var(--a-soft); pointer-events: none; z-index: 0; transition: transform .42s var(--spring), width .42s var(--spring), opacity .2s; }
 nav button.on svg { transform: translateY(-2px) scale(1.08); }
 /* the team sheet springs up */
-@keyframes sheetSpring { from { opacity: 0; transform: translateY(56px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes sheetSpring { from { opacity: 0; transform: translateY(36px) scale(.985); } to { opacity: 1; transform: none; } }
 #modal.opening > div { animation: sheetSpring .46s var(--spring) both; }
 /* header: wordmark and team on top, the event picker underneath, so a long event name can never run into the logo */
 header { flex-wrap: wrap; row-gap: var(--s-3); }
@@ -177,7 +177,7 @@ body.out .evbar { display: none; }
 }
 
 /* ================= Flat: quiet chrome, one accent, no glass, glows or colour washes (unslop method) ================= */
-:root { --spring: cubic-bezier(0.2, 0.7, 0.2, 1); } /* one easing curve: nothing overshoots */
+:root { --spring: var(--ease); } /* one easing curve: nothing overshoots */
 header:after { display: none; }
 .tap:hover { border-color: var(--border-ctl); }
 .seg.pilled button.on, .seg button.on { box-shadow: none; }
@@ -420,7 +420,7 @@ button.tile.btn b{font:700 22px/1.15 var(--font)}
 .bnote span{font-weight:500}.bnote b{font-weight:700}.bnote i{font-style:normal;font-size:18px;line-height:1;margin-left:2px}
 
 /* rankings: the other layouts */
-.rklay{margin:var(--s-3) 0 var(--s-1);font-size:12.5px}
+.ib.sm{width:32px;height:32px;border-radius:var(--r-sm)}.ib.sm svg{width:16px;height:16px}.ib[aria-expanded="true"]{background:var(--surface-track)}
 .rkbadge{flex:none;display:grid;place-items:center;min-width:34px;height:34px;padding:0 4px;border-radius:var(--r-sm);background:var(--field);font:700 15px/1 var(--font);font-variant-numeric:tabular-nums}
 .rkc,.rkb{display:flex;gap:var(--s-3);align-items:flex-start;padding:var(--s-3) var(--s-2);border-top:1px solid var(--hairline);cursor:pointer;font-variant-numeric:tabular-nums}
 .rkc:first-child,.rkb:first-child{border-top:0}
