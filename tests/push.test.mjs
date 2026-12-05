@@ -1,4 +1,4 @@
-// Push notification checks: run with `node --test tests/`. Loads the Pages Function with its internal push helpers exposed and
+// Push notification checks: run with `npm test`. Loads the Pages Function with its internal push helpers exposed and
 // checks VAPID key reading (the README key format plus the usual paste mistakes), the VAPID JWT, and the RFC 8291 encryption.
 import { test } from "node:test";
 import assert from "node:assert/strict";
