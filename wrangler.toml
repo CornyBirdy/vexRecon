@@ -8,5 +8,5 @@ binding = "DB"
 database_name = "vexrecon"
 database_id = "3dbf49ca-edc2-4703-87c1-fa8470b2569f"
 
-# Secrets are not kept here. Set ROBOTEVENTS_KEY, ADMIN_CODE and (original install only) TEAM_CODE in the Cloudflare
+# Secrets are not kept here. Set ROBOTEVENTS_KEY, VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY (optional, push notifications), ADMIN_CODE and (original install only) TEAM_CODE in the Cloudflare
 # dashboard (Workers & Pages -> vexrecon -> Settings -> Variables and Secrets), or in .dev.vars for local preview.
