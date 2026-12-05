@@ -6,6 +6,11 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-05: Back button
+
+### Changed
+- **The Back button works inside Recon.** On Android (and the browser's back arrow), Back now closes the top thing open (a menu, a dialog, a team's page, an open scouting form), then returns to the Event tab, and only leaves Recon from there.
+
 ## [1.6.0] - 2026-12-05: Scouting jobs, a scouting order, notifications, smoother motion
 
 ### Added

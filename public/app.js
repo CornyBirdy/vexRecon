@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const norm = s => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
 const slug = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const APP = { name: 'Recon', version: '1.6.0' };
+const APP = { name: 'Recon', version: '1.6.1' };
 // Signed in as one team: its number is "us" everywhere. Scout names are the team's own list (Team settings).
 let US = '', NAMES = [];
 const COLS = ['events', 'teams', 'matches', 'notes', 'config', 'rankings', 'stats'];
@@ -806,6 +806,7 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
   <div class="foot"><span class="grow"></span><button class="d" data-act="logout">Log out</button></div></details>`;
 // What's new, in plain words (the full history is CHANGELOG.md). Newest first; add a line here when something users will notice changes.
 const CHANGES = [
+  ['1.6.1', ['The Back button works inside Recon: on Android it closes the open menu, dialog, team page or scouting form, then returns to the Event tab, and only leaves Recon from there.']],
   ['1.6.0', [
     'Ask a teammate to scout a team from the Scout tab or a team’s page, with a note, and flag a team as Scout ASAP. Jobs show at the top of their Scout tab and clear once they scout it.',
     'Your scouting order: the Scout tab shows which teams to scout next, ASAP jobs first, then the teams in our upcoming matches.',
@@ -2174,4 +2175,32 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) flush
 window.addEventListener('online', () => { if (signedIn()) { online = true; flush().then(pull) } });
 window.addEventListener('offline', () => { online = false; setStatus() });
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('/sw.js').catch(() => {});
+// ---------- the phone's Back button ----------
+// Every layer you can step out of (a tab other than Event, an open scouting form, the team sheet, a menu, a dialog) is one history entry,
+// so Back (Android, or the browser's back arrow) closes the top one instead of leaving Recon. At the Event tab with nothing open, Back leaves as usual.
+// The depth is worked out from what is on screen, so closing something with its own button keeps the history in step too.
+const navLayers = () => {
+  const l = [];
+  if (signedIn() && tab !== 'event') l.push(() => { flushDraft(); const o = TABS.findIndex(t => t[0] === tab); tab = 'event'; ls('tab', tab); navAnim = o > 0 ? 'back' : ''; render(); scrollTo({ top: 0, behavior: 'instant' }) });
+  if (signedIn() && tab === 'scout' && scTeam) l.push(() => { flushDraft(); scTeam = ''; draft = null; navAnim = 'back'; render() });
+  if (mTeam && !$('#modal').classList.contains('closing')) l.push(closeModal);
+  if (menuEl) l.push(() => closeMenu());
+  const d = $('#dlg'); if (d && !d.classList.contains('closing')) l.push(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+  return l;
+};
+let navSkip = 0, navHist = 0;
+function navSync() {
+  const want = navLayers().length;
+  while (navHist < want) history.pushState({ d: ++navHist }, '');
+  if (navHist > want) { navSkip++; history.go(want - navHist); navHist = want }
+}
+addEventListener('popstate', e => {
+  if (navSkip) { navSkip--; return }
+  navHist = e.state && e.state.d || 0;
+  for (let i = 0; i < 8; i++) { const l = navLayers(); if (l.length <= navHist) break; l[l.length - 1](); if (navLayers().length >= l.length) break }
+  navSync();
+});
+{ const r = render; render = function () { r.apply(this, arguments); navSync() } }
+new MutationObserver(() => navSync()).observe(document.body, { childList: true });
+{ const d = history.state && history.state.d; if (d) { navSkip++; history.go(-d) } else history.replaceState({ d: 0 }, '') } // a reload keeps the old entries: step back to the first
 applyTheme(); init();
