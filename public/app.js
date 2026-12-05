@@ -848,6 +848,7 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
 const CHANGES = [
   ['1.8.0', [
     'The livestream plays inside Recon. Watch live, Watch, Find a match and the match Watch buttons no longer send you to another site: they open the stream in a player right in the app, for YouTube videos, YouTube channels’ live streams, Vimeo and Twitch.',
+    'The Scout form shows the team’s school under its name.',
     'Where Recon can’t skip to a match by itself (Vimeo, or YouTube without the server’s key), the stream plays from the live point and a note says so, with a link to open the original.',
   ]],
   ['1.7.0', [
