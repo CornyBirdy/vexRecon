@@ -7,6 +7,7 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 ## [Unreleased]
 
 ### Added
+- **The Back button works inside Recon.** On Android (and the browser's back arrow), Back now closes the top thing open — a menu, a dialog, a team's page, an open scouting form — then returns to the Event tab, and only leaves Recon from there.
 - **Ask a teammate to scout a team.** On the Scout tab (**Assign a team**) or a team's page (**Assign to a scout**), pick the team, who should scout it (or anyone on the team) and add a note if you like. It shows at the top of their Scout tab, with a badge on the Scout tab and a **Scouting for you** card on the Event home. It clears by itself once they save a scouting entry for that team, or they can tap **Done**. **Team scouting jobs** on the Scout tab lists every open job, and anyone can remove one.
 - **Scout ASAP.** Tick ASAP when assigning (or tap **Scout ASAP** on a team's page) and the team jumps to the top of that scout's list, or everyone's, with a red ASAP tag.
 - **Your scouting order.** The Scout tab now shows each scout which teams to scout next, in order: ASAP jobs first, then the teams in our upcoming matches, soonest match first, with our alliance partner before the opposition when one match has a few teams to scout, then any other jobs. Teams already scouted, or that another scout has as a job or dibs, are left out.

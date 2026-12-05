@@ -2153,4 +2153,32 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) flush
 window.addEventListener('online', () => { if (signedIn()) { online = true; flush().then(pull) } });
 window.addEventListener('offline', () => { online = false; setStatus() });
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('/sw.js').catch(() => {});
+// ---------- the phone's Back button ----------
+// Every layer you can step out of (a tab other than Event, an open scouting form, the team sheet, a menu, a dialog) is one history entry,
+// so Back (Android, or the browser's back arrow) closes the top one instead of leaving Recon. At the Event tab with nothing open, Back leaves as usual.
+// The depth is worked out from what is on screen, so closing something with its own button keeps the history in step too.
+const navLayers = () => {
+  const l = [];
+  if (signedIn() && tab !== 'event') l.push(() => { flushDraft(); const o = TABS.findIndex(t => t[0] === tab); tab = 'event'; ls('tab', tab); navAnim = o > 0 ? 'back' : ''; render(); scrollTo({ top: 0, behavior: 'instant' }) });
+  if (signedIn() && tab === 'scout' && scTeam) l.push(() => { flushDraft(); scTeam = ''; draft = null; navAnim = 'back'; render() });
+  if (mTeam && !$('#modal').classList.contains('closing')) l.push(closeModal);
+  if (menuEl) l.push(() => closeMenu());
+  const d = $('#dlg'); if (d && !d.classList.contains('closing')) l.push(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+  return l;
+};
+let navSkip = 0, navHist = 0;
+function navSync() {
+  const want = navLayers().length;
+  while (navHist < want) history.pushState({ d: ++navHist }, '');
+  if (navHist > want) { navSkip++; history.go(want - navHist); navHist = want }
+}
+addEventListener('popstate', e => {
+  if (navSkip) { navSkip--; return }
+  navHist = e.state && e.state.d || 0;
+  for (let i = 0; i < 8; i++) { const l = navLayers(); if (l.length <= navHist) break; l[l.length - 1](); if (navLayers().length >= l.length) break }
+  navSync();
+});
+{ const r = render; render = function () { r.apply(this, arguments); navSync() } }
+new MutationObserver(() => navSync()).observe(document.body, { childList: true });
+{ const d = history.state && history.state.d; if (d) { navSkip++; history.go(-d) } else history.replaceState({ d: 0 }, '') } // a reload keeps the old entries: step back to the first
 applyTheme(); init();
