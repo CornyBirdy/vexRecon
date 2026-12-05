@@ -260,6 +260,11 @@
   --shadow-float: 0 14px 34px -14px var(--shadow-c);
   --shadow-drag: var(--shadow-pop);
   --scrim: oklch(0.1 0.03 var(--h) / 0.55);
+  /* the livestream player's own controls sit on the video, so they stay dark in light mode too */
+  --video-bg: oklch(0.13 0.01 var(--h));
+  --video-bar: oklch(0.15 0.01 var(--h) / 0.86);
+  --video-ink: oklch(0.98 0.003 var(--h));
+  --video-dim: oklch(0.98 0.003 var(--h) / 0.38);
 }
 
 /* ---- the Invictus logo comes in a light (white) and a dark version */

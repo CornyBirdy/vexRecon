@@ -6,6 +6,11 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+### Changed
+- The livestream player in Watch livestream and Team streams has its own clean controls instead of YouTube's: play and pause, a seek bar with the time, a Live button that jumps to the live edge (live streams), mute and fullscreen. The controls fade away while it plays and come back when you tap the video. Match jumping works as before.
+- Fullscreen turns the phone to landscape on its own and keeps Recon's controls on screen. On iPhone, which has no fullscreen for web video, the player fills the screen instead.
+- Vimeo and Twitch streams keep their own controls. If YouTube's player can't start, the stream falls back to YouTube's own controls.
+
 ## [1.9.0] - 2026-12-05: One Watch livestream button, Find a match by team or match number
 
 ### Changed

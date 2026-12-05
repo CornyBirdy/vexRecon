@@ -219,7 +219,7 @@ function embedOf(link, ch) {
   const id = ytId(u); if (id) return { v: id };
   let x; try { x = new URL(u) } catch (err) { return null }
   const h = x.hostname.replace(/^(www|m)\./, ''), p = x.pathname; let m;
-  if (/(^|\.)youtube\.com$/.test(h)) { const c = (p.match(/^\/channel\/(UC[\w-]{22})/) || [])[1] || (/^UC[\w-]{22}$/.test(ch || '') ? ch : ''); return c ? { src: 'https://www.youtube-nocookie.com/embed/live_stream?channel=' + c + '&autoplay=1&playsinline=1&rel=0' } : null }
+  if (/(^|\.)youtube\.com$/.test(h)) { const c = (p.match(/^\/channel\/(UC[\w-]{22})/) || [])[1] || (/^UC[\w-]{22}$/.test(ch || '') ? ch : ''); return c ? { src: 'https://www.youtube-nocookie.com/embed/live_stream?channel=' + c + '&' + ytQ() } : null }
   if (/(^|\.)vimeo\.com$/.test(h)) {
     if ((m = p.match(/^\/events?\/(\d+)/))) return { src: 'https://player.vimeo.com/event/' + m[1] + '/embed?autoplay=1' };
     if ((m = p.match(/\/(\d{5,})(?:\/([0-9a-f]{8,}))?\/?$/))) return { src: 'https://player.vimeo.com/video/' + m[1] + '?autoplay=1' + (m[2] ? '&h=' + m[2] : '') };
@@ -251,7 +251,10 @@ function vodIn(vods, ran) { // which video a match is in, and how far into it
   return best ? { v: best.v, at: Math.max(0, Math.round((t - best.s) / 1000) - LEAD) } : null;
 }
 const vodAt = (e, m) => m ? vodIn(vodsOf(e), m.ran) : null;
-const ytEmbed = (v, at) => `https://www.youtube-nocookie.com/embed/${encodeURIComponent(v)}?enablejsapi=1&autoplay=1&playsinline=1&rel=0${at ? '&start=' + at : ''}`;
+// YouTube's own controls are switched off (controls=0, fs=0, disablekb=1): Recon draws its own (see vpMount). If YouTube's player script can't
+// load, the embed falls back to YouTube's controls (ctl = 1).
+const ytQ = ctl => 'enablejsapi=1&autoplay=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&controls=' + (ctl ? 1 : 0) + (ctl ? '' : '&disablekb=1&fs=0') + '&origin=' + encodeURIComponent(location.origin);
+const ytEmbed = (v, at, ctl) => `https://www.youtube-nocookie.com/embed/${encodeURIComponent(v)}?${ytQ(ctl)}${at ? '&start=' + Math.floor(at) : ''}`;
 const ytWatch = (v, at) => `https://www.youtube.com/watch?v=${encodeURIComponent(v)}${at ? '&t=' + at + 's' : ''}`;
 const hms = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0') };
 let W = { mode: 'team', qt: '', qm: '', id: '', v: '', at: 0, src: '', note: '', sync: false }; // the Livestream sheet: how it searches (by team or match) and what was typed, match playing, the video and where in it (src: an embed address when it isn't a YouTube video Recon can seek)
@@ -1041,10 +1044,138 @@ function wOpen(e, m) {
   mTeam = ':watch'; render();
 }
 function wPlay(v, at) { const f = document.querySelector('#wplay iframe'); W.v = v; W.at = at; if (f) ytSeek(f, v, at) }
-// YouTube embeds take commands by postMessage when enablejsapi=1: seek the same video, or load another one
+// Same video: skip to the time (through the player when it's ready, else by postMessage, which enablejsapi=1 allows). Another video: start it.
 function ytSeek(f, v, at) {
-  if (f.dataset.v === v) { const cmd = (func, args) => f.contentWindow && f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), '*'); cmd('seekTo', [at, true]); cmd('playVideo', []) }
-  else { f.src = ytEmbed(v, at); f.dataset.v = v }
+  const vp = f.closest('.vp'), P = vp && vp._p && vp._p();
+  if (f.dataset.v === v) {
+    if (P && P.seekTo) { P.seekTo(at, true); P.playVideo(); if (vp._show) vp._show() }
+    else { const cmd = (func, args) => f.contentWindow && f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), '*'); cmd('seekTo', [at, true]); cmd('playVideo', []) }
+  } else vpMount(f.closest('.wplay'), { v, at, title: f.title });
+}
+// ---------- Livestream player ----------
+// Both livestream sheets use this. A YouTube stream gets Recon's own controls drawn over a bare YouTube embed (YouTube's controls are off): play/pause,
+// a seek bar with the time, Live (jump to the live edge), mute and fullscreen, driven through YouTube's IFrame Player API. The controls fade out
+// while it plays and come back on a tap. If YouTube's player script can't load, the embed gets YouTube's own controls back. Vimeo and Twitch
+// keep their own controls inside their embeds (they don't let a page switch them off or drive them without extra scripts).
+const IC_VP = {
+  play: '<svg viewBox="0 0 24 24" class="f" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" class="f" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>',
+  vol: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4zM15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg>',
+  mute: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4zM16 9.5l5 5M21 9.5l-5 5"/></svg>',
+  full: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/></svg>',
+  exit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4v4H4M16 4v4h4M8 20v-4H4M16 20v-4h4"/></svg>'
+};
+let ytApiP = null;
+function ytApi() { // YouTube's player script, loaded once
+  if (window.YT && YT.Player) return Promise.resolve(YT);
+  if (!ytApiP) ytApiP = new Promise((ok, no) => {
+    const prev = window.onYouTubeIframeAPIReady, sc = document.createElement('script'), t = setTimeout(() => { ytApiP = null; no(new Error('slow')) }, 10000);
+    window.onYouTubeIframeAPIReady = () => { clearTimeout(t); if (prev) prev(); ok(window.YT) };
+    sc.src = 'https://www.youtube.com/iframe_api'; sc.onerror = () => { clearTimeout(t); ytApiP = null; sc.remove(); no(new Error('blocked')) };
+    document.head.appendChild(sc);
+  });
+  return ytApiP;
+}
+const vpCtl = () => `<button type="button" class="vptap" aria-label="Show or hide the player controls"></button><div class="vperr" role="alert" hidden></div>
+  <div class="vpbar" role="group" aria-label="Player controls">
+    <div class="vpseek"><div class="vpin"><div class="vptrack"><i class="vpfill"></i></div><i class="vpknob"></i></div><input type="range" min="0" max="1" step="any" value="0" aria-label="Seek" disabled></div>
+    <button type="button" class="vpb" data-k="play" aria-label="Play">${IC_VP.play}</button>
+    <span class="vptime" hidden></span>
+    <button type="button" class="vplive" hidden aria-pressed="true"><span>Live</span></button>
+    <button type="button" class="vpb" data-k="mute" aria-label="Mute">${IC_VP.vol}</button>
+    <button type="button" class="vpb" data-k="fs" aria-label="Fullscreen">${IC_VP.full}</button>
+  </div>`;
+// box = the .wplay element; o = { v, at } for a YouTube video, or { src } for an embed address; title for the iframe
+function vpMount(box, o) {
+  const yt = !!o.v || /^https:\/\/www\.youtube-nocookie\.com\//.test(o.src || '');
+  box.innerHTML = `<div class="vp${yt ? ' ctl wait' : ''}"><iframe src="${esc(o.src || ytEmbed(o.v, o.at))}" data-v="${esc(o.src ? '' : o.v)}" title="${esc(o.title || 'Livestream')}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>${yt ? vpCtl() : ''}</div>`;
+  if (yt) vpInit(box.firstElementChild, o);
+}
+document.addEventListener('fullscreenchange', () => document.querySelectorAll('.vp').forEach(v => v._fs && v._fs()));
+document.addEventListener('webkitfullscreenchange', () => document.querySelectorAll('.vp').forEach(v => v._fs && v._fs()));
+function vpInit(vp, o) {
+  const f = vp.querySelector('iframe'), q = k => vp.querySelector(k), rng = q('input'), fill = q('.vpfill'), knob = q('.vpknob'), tm = q('.vptime'), lv = q('.vplive'), err = q('.vperr'),
+    bp = q('[data-k=play]'), bm = q('[data-k=mute]'), bf = q('[data-k=fs]');
+  let P = null, drag = false, hideT = 0, poll = 0, st = -1, at = o.at || 0, atLive = false, live = false;
+  vp._p = () => P;
+  const playing = () => st === 1 || st === 3;
+  const setIcon = (b, k, label) => { if (b.dataset.i !== k) { b.dataset.i = k; b.innerHTML = IC_VP[k]; b.setAttribute('aria-label', label) } };
+  function show() { // controls up; away again after a few seconds while it plays
+    vp.classList.remove('idle'); clearTimeout(hideT);
+    if (playing() && !drag) hideT = setTimeout(() => { if (playing() && !drag && !vp.querySelector(':focus-visible')) vp.classList.add('idle') }, 3500);
+  }
+  vp._show = show;
+  function draw() {
+    if (!P || !P.getPlayerState) return;
+    let cur, dur, mu, vd;
+    try { st = P.getPlayerState(); cur = P.getCurrentTime() || 0; dur = P.getDuration() || 0; mu = P.isMuted(); vd = (P.getVideoData && P.getVideoData()) || {} } catch (e) { return }
+    live = !!vd.isLive; at = cur;
+    const shown = drag ? +rng.value : cur, can = dur > 1, behind = Math.max(0, dur - cur);
+    atLive = live && behind < 15;
+    rng.disabled = !can; if (can) rng.max = dur; if (!drag) rng.value = cur;
+    const pct = can ? Math.min(100, shown / dur * 100) : live ? 100 : 0; fill.style.width = pct + '%'; knob.style.left = pct + '%';
+    rng.setAttribute('aria-valuetext', can ? hms(shown) + ' of ' + hms(dur) : 'Live');
+    const t = live ? (can && !atLive ? '−' + hms(drag ? dur - shown : behind) : '') : can ? hms(shown) + ' / ' + hms(dur) : hms(shown);
+    if (tm.textContent !== t) tm.textContent = t; tm.hidden = !t;
+    lv.hidden = !live; lv.classList.toggle('on', atLive); lv.setAttribute('aria-pressed', atLive); lv.setAttribute('aria-label', atLive ? 'Live, watching the live edge' : 'Go to live');
+    setIcon(bp, playing() ? 'pause' : 'play', playing() ? 'Pause' : 'Play');
+    setIcon(bm, mu ? 'mute' : 'vol', mu ? 'Unmute' : 'Mute');
+    vp.classList.toggle('paused', !playing());
+    if (!playing()) { vp.classList.remove('idle'); clearTimeout(hideT) }
+  }
+  function tick() {
+    if (!vp.isConnected) { clearInterval(poll); clearTimeout(hideT); vp.classList.remove('fs'); document.body.classList.remove('vpfs'); try { P && P.destroy() } catch (e) {} return }
+    draw();
+  }
+  function native() { // YouTube's script didn't load or the player never started: give the embed YouTube's own controls
+    clearInterval(poll); clearTimeout(hideT);
+    const c = (o.src || '').match(/channel=(UC[\w-]{22})/), src = o.v ? ytEmbed(o.v, at, true) : c ? 'https://www.youtube-nocookie.com/embed/live_stream?channel=' + c[1] + '&' + ytQ(true) : f.src;
+    vp.classList.remove('ctl', 'wait'); vp.querySelectorAll('.vptap,.vperr,.vpbar').forEach(x => x.remove()); delete vp._p; delete vp._show; delete vp._fs; f.src = src;
+  }
+  const slow = setTimeout(() => { if (vp.isConnected && vp.classList.contains('wait')) native() }, 12000);
+  ytApi().then(YT => {
+    if (!vp.isConnected) return;
+    P = new YT.Player(f, { events: {
+      onReady: () => { clearTimeout(slow); vp.classList.remove('wait'); draw(); show(); poll = setInterval(tick, 250) },
+      onStateChange: () => { draw(); show() },
+      onError: e => { clearTimeout(slow); vp.classList.remove('wait'); const c = e && e.data;
+        err.textContent = (c === 100 ? 'This video isn’t available any more.' : c === 101 || c === 150 ? 'The owner of this video doesn’t let it play outside YouTube.' : 'This video couldn’t be played.') + ' Try Open on YouTube.'; err.hidden = false }
+    } });
+  }).catch(() => { clearTimeout(slow); if (vp.isConnected) native() });
+  // taps and clicks
+  q('.vptap').addEventListener('click', e => { // a mouse click plays or pauses; a tap shows or hides the controls (and plays when paused)
+    if (e.pointerType === 'mouse') { togglePlay(); return }
+    if (vp.classList.contains('idle')) show(); else if (!playing()) togglePlay(); else { clearTimeout(hideT); vp.classList.add('idle') }
+  });
+  vp.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') show() });
+  vp.addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) show() });
+  function togglePlay() { if (!P) return; if (playing()) P.pauseVideo(); else { if (st === 0) P.seekTo(0, true); P.playVideo() } st = playing() ? 2 : 1; draw(); show() }
+  bp.addEventListener('click', togglePlay);
+  bm.addEventListener('click', () => { if (!P) return; if (P.isMuted()) { P.unMute(); if (!P.getVolume()) P.setVolume(100) } else P.mute(); draw(); show() });
+  lv.addEventListener('click', () => { if (!P) return; P.seekTo(Math.max(P.getDuration() || 0, 1e7), true); P.playVideo(); show(); setTimeout(draw, 400) });
+  rng.addEventListener('input', () => { drag = true; draw(); show() });
+  rng.addEventListener('change', () => { if (P) P.seekTo(+rng.value, true); drag = false; draw(); show() });
+  rng.addEventListener('blur', () => { drag = false });
+  // fullscreen: the player's box goes fullscreen (so these controls stay), landscape where the browser allows it. Browsers with no element
+  // fullscreen (iPhone Safari) get the same box stretched over the screen instead.
+  const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const isFs = () => fsEl() === vp || vp.classList.contains('fs');
+  vp._fs = () => { const on = isFs(); setIcon(bf, on ? 'exit' : 'full', on ? 'Exit fullscreen' : 'Fullscreen'); if (!on) { try { screen.orientation.unlock() } catch (e) {} } show() };
+  async function toggleFs() {
+    if (isFs()) { vp.classList.remove('fs'); document.body.classList.remove('vpfs'); if (fsEl()) (document.exitFullscreen || document.webkitExitFullscreen).call(document); vp._fs(); return }
+    const req = vp.requestFullscreen || vp.webkitRequestFullscreen;
+    if (req) { try { await req.call(vp); try { await screen.orientation.lock('landscape') } catch (e) {} vp._fs(); return } catch (e) {} }
+    $('#modal').scrollTop = 0; vp.classList.add('fs'); document.body.classList.add('vpfs'); vp._fs();
+  }
+  bf.addEventListener('click', toggleFs);
+  vp.addEventListener('keydown', e => {
+    const k = e.key, onBtn = e.target.closest('button:not(.vptap)'), onRng = e.target === rng; if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if ((k === ' ' || k === 'k') && !onBtn && !onRng) { e.preventDefault(); togglePlay() }
+    else if (k === 'm' && !onRng) { e.preventDefault(); bm.click() }
+    else if (k === 'f' && !onRng) { e.preventDefault(); toggleFs() }
+    else if ((k === 'ArrowLeft' || k === 'ArrowRight') && !onRng && P && P.seekTo) { e.preventDefault(); P.seekTo(Math.max(0, (P.getCurrentTime() || 0) + (k === 'ArrowLeft' ? -10 : 10)), true); show() }
+    else if (k === 'Escape' && vp.classList.contains('fs')) { e.stopPropagation(); toggleFs() }
+  });
 }
 const W_MODES = { team: ['By team', 'Team number, e.g. 52111A', 'Find a match by team number'], match: ['By match', 'Match number, e.g. Q12 or 12', 'Find a match by match number'] };
 function wFindHTML() {
@@ -1067,7 +1198,7 @@ function watchPaint() {
     mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2><div class="mut">${esc(streamName(streamOf(e)))}</div></div><button data-act="close">Close</button></div><div class="wplay" id="wplay"></div><div id="wfind"></div><div id="wrest"></div>`;
     box = $('#wplay'); W.sync = true;
   }
-  if ((W.v || W.src) && !box.querySelector('iframe')) box.innerHTML = `<iframe src="${esc(W.src || ytEmbed(W.v, W.at))}" data-v="${esc(W.src ? '' : W.v)}" title="Event livestream" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+  if ((W.v || W.src) && !box.querySelector('iframe')) vpMount(box, { v: W.v, at: W.at, src: W.src, title: 'Event livestream' });
   const fd = $('#wfind'), has = vodsOf(e).length > 0; // searching only makes sense when Recon can skip to matches
   if (has && !fd.firstChild) { fd.innerHTML = wFindHTML(); W.sync = true } else if (!has && fd.firstChild) fd.innerHTML = '';
   if (has && W.sync) wSyncFind();
@@ -1153,7 +1284,7 @@ function tsGo(sku, mid) {
   else { // no way to skip to the match: play the event's stream from the live point, with a note
     const em = embedOf(e.link, g.ch); if (!em) { openOut(e.link); return }
     TS.v = em.v || ''; TS.at = 0; TS.src = em.src || ''; TS.note = `${m.label} started${tOf(m.ran) ? ' at ' + tOf(m.ran) : ''}. Recon can’t skip to it in this stream, so it plays from the live point instead.`;
-    const f = document.querySelector('#tsplay iframe'); if (f) { f.src = TS.src || ytEmbed(TS.v, 0); f.dataset.v = TS.src ? '' : TS.v }
+    const box = $('#tsplay'); if (box && box.querySelector('iframe')) vpMount(box, { v: TS.v, at: 0, src: TS.src, title: 'Team livestream' })
   }
   tsPaint();
 }
@@ -1166,7 +1297,7 @@ function tsPaint() {
     <div class="wplay" id="tsplay" hidden></div><div id="tsrest"></div>`;
     box = $('#tsplay');
   }
-  if ((TS.v || TS.src) && !box.querySelector('iframe')) { box.hidden = false; box.innerHTML = `<iframe src="${esc(TS.src || ytEmbed(TS.v, TS.at))}" data-v="${esc(TS.src ? '' : TS.v)}" title="Team livestream" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>` }
+  if ((TS.v || TS.src) && !box.querySelector('iframe')) { box.hidden = false; vpMount(box, { v: TS.v, at: TS.at, src: TS.src, title: 'Team livestream' }) }
   const rest = $('#tsrest'), h = vTsRest();
   if (rest.dataset.h !== h) { rest.innerHTML = h; rest.dataset.h = h }
 }

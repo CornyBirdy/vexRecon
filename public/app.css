@@ -334,6 +334,43 @@ button.mvid{min-height:30px;padding:0 var(--s-3);font-size:13px;display:inline-f
 /* Livestream sheet: Recon's own player and the picked team's matches; the player stays in view while the list scrolls */
 .wplay{position:sticky;top:calc(-12px - env(safe-area-inset-top,0px));z-index:2;margin:0 calc(-1 * var(--s-4)) var(--s-2);padding:calc(12px + env(safe-area-inset-top,0px)) var(--s-4) var(--s-2);background:inherit} /* sticks to the very top of the sheet's scroll area (#modal's top padding), so nothing shows above it */
 .wplay iframe{display:block;width:100%;aspect-ratio:16/9;border:0;border-radius:var(--r-md);background:var(--surface-sunken)}
+.vp[hidden],.vp [hidden]{display:none!important}
+/* the player: Recon's own controls over a bare YouTube embed (see vpMount in app.js). Solid colours only; they stay dark in light mode because they sit on the video */
+.vp{position:relative;border-radius:var(--r-md);overflow:hidden;background:var(--video-bg);color:var(--video-ink);container-type:inline-size;-webkit-tap-highlight-color:transparent}
+.vp iframe{border-radius:0;background:var(--video-bg)}
+.vp:fullscreen,.vp.fs{border-radius:0}
+.vp:fullscreen iframe,.vp.fs iframe{width:100%;height:100%;aspect-ratio:auto}
+.vp.fs{position:fixed;inset:0;z-index:30}
+body.vpfs #modal{overflow:hidden}
+body.vpfs #modal,body.vpfs #modal>div{transform:none!important;animation:none!important;filter:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important} /* these would trap the fixed player inside the sheet */
+.vp button,.vp button:hover,.vp button:active{background:transparent!important;background-image:none!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;filter:none!important;transform:none} /* the app's glass buttons (hover stays stuck after a tap) would paint over the video */
+.vp .vptap{position:absolute;inset:0;z-index:1;width:100%;height:100%;min-height:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
+.vp :focus-visible{outline:2px solid var(--video-ink);outline-offset:-3px}
+.vp .vperr{position:absolute;inset:0;z-index:3;display:flex;align-items:center;justify-content:center;padding:var(--s-4);text-align:center;font-size:14px;line-height:1.4;background:var(--video-bg)}
+.vpbar{position:absolute;left:0;right:0;bottom:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;padding:0 6px 4px;background:var(--video-bar);transition:opacity var(--dur-2) var(--ease)}
+.vp.idle .vpbar{opacity:0;pointer-events:none}
+.vp.wait .vpbar{opacity:.55;pointer-events:none}
+.vpseek{order:-1;flex:1 0 100%;position:relative;height:36px}
+.vpin{position:absolute;left:8px;right:8px;top:0;bottom:0;pointer-events:none}
+.vptrack{position:absolute;left:0;right:0;top:50%;height:4px;margin-top:-2px;border-radius:2px;background:var(--video-dim);overflow:hidden}
+.vpfill{display:block;height:100%;width:0;background:var(--accent)}
+.vpknob{position:absolute;top:50%;left:0;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:var(--accent);transition:transform var(--dur-1) var(--ease)}
+.vpseek:active .vpknob{transform:scale(1.35)}
+.vpseek:has(input:disabled) .vpknob{display:none}
+.vpseek:has(input:focus-visible) .vpknob{outline:2px solid var(--video-ink);outline-offset:2px}
+.vpseek input{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;opacity:0;cursor:pointer;-webkit-appearance:none;appearance:none;background:transparent;touch-action:pan-y}
+.vpseek input::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:36px}.vpseek input::-moz-range-thumb{width:16px;height:36px;border:0}
+.vp .vpb{width:44px;height:44px;min-height:44px;padding:0;flex:none;border:0;border-radius:var(--r-pill);background:transparent;color:var(--video-ink);box-shadow:none;display:inline-flex;align-items:center;justify-content:center}
+.vp .vpb:hover,.vp .vpb:active{background:var(--video-dim)!important}
+.vp svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.vp svg.f{fill:currentColor;stroke:none}
+.vptime{flex:1;min-width:0;padding:0 var(--s-2);font:500 13px var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.vp .vplive{flex:none;margin:0 auto 0 0;min-height:44px;height:44px;padding:0 4px;border:0;background:transparent;box-shadow:none;color:var(--video-ink)}
+.vplive span{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:var(--r-pill);border:1px solid var(--video-dim);font:600 13px var(--font)}
+.vplive span::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--video-dim)}
+.vplive.on span{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}.vplive.on span::before{background:currentColor}
+.vptime:not([hidden])~.vplive{margin-left:0}
+.vp:fullscreen .vpbar,.vp.fs .vpbar{padding:0 max(6px,env(safe-area-inset-right)) max(4px,env(safe-area-inset-bottom)) max(6px,env(safe-area-inset-left))}
+@container (min-width:560px){.vpbar{flex-wrap:nowrap}.vpseek{order:0;flex:1 1 auto;min-width:0}.vptime{flex:none}.vp .vplive{margin:0}}
 .wfind{padding:var(--s-3)}.wfind h2{margin:0}.wfind .seg{margin:var(--s-2) 0}.wfind input{width:100%}
 .whead{margin:var(--s-3) 2px var(--s-2)}
 .wlist{display:flex;flex-direction:column;gap:var(--s-2)}
