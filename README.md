@@ -112,6 +112,12 @@ node -e "const c=require('crypto'),k=c.generateKeyPairSync('ec',{namedCurve:'pri
 ```
 Add both values as secrets (Workers & Pages → vexrecon → Settings → Variables and Secrets, or `npx wrangler pages secret put VAPID_PUBLIC_KEY` and the same for `VAPID_PRIVATE_KEY`), then deploy again. Keep the private key secret. If you ever change the keys, every phone signs up again by itself the next time Recon opens.
 
+Paste only the part after `=` (Recon also copes with the `VAPID_…=` prefix, quotes and stray spaces). Add them to the **Production**
+environment (and Preview too if you test on `beta`). Cloudflare Pages only gives secrets to deployments made **after** they were added,
+so a secret added on its own does nothing until the next deploy (Deployments → … → Retry deployment, or push a commit).
+To check: Team settings → Notifications says whether the server can send push and why not, and **Send a test** sends a real push
+to that phone through the server.
+
 ### Admin
 If someone sets up a team number that isn't theirs, or a team has lost both its code and its recovery key, give it a new code
 or remove it. Easiest: on the welcome screen or About, tap the Invictus logo 11 times. A dialog asks for the admin code and a
