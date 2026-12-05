@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const norm = s => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
 const slug = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const APP = { name: 'Recon', version: '1.4.0' };
+const APP = { name: 'Recon', version: '1.6.1' };
 // Signed in as one team: its number is "us" everywhere. Scout names are the team's own list (Team settings).
 let US = '', NAMES = [];
 const COLS = ['events', 'teams', 'matches', 'notes', 'config', 'rankings', 'stats'];
@@ -195,6 +195,11 @@ const SKU_RE = /(?<![A-Z0-9])[A-Z]{2,4}-[A-Z0-9]{2,8}-\d{2}-\d{3,7}(?![0-9])/i;
 const parseSku = t => ((String(t || '').match(SKU_RE) || [])[0] || '').toUpperCase();
 const skuOf = e => (e && e.sku) || parseSku(e && e.link);
 // ---------- Livestream ----------
+// JUMPER_ON switches the whole livestream side on or off in the app: the Livestream card and Watch live on the Event home,
+// More → Livestream and Team streams, Watch buttons on played matches, Recon's own YouTube player and the team page's
+// "Streams from all their events". It is off on main until it has been tested; the server side (webcasts, e.vods, /api/streams)
+// keeps running either way. Set it to true to bring all of it back.
+const JUMPER_ON = true;
 // e.webcast = the link VEX Events lists for the event (the server checks its Webcasts page), e.stream = a link the team pasted
 // (More → Livestream), which wins. VEX Match Jumper (jumper.robostem.org, by RoboSTEM) plays an event's YouTube or Vimeo stream
 // and jumps straight to a match in it; its links take the event code, our team and the match's VEX Events id (m.mid).
@@ -801,6 +806,22 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
   <div class="foot"><span class="grow"></span><button class="d" data-act="logout">Log out</button></div></details>`;
 // What's new, in plain words (the full history is CHANGELOG.md). Newest first; add a line here when something users will notice changes.
 const CHANGES = [
+  ['1.6.1', ['The Back button works inside Recon: on Android it closes the open menu, dialog, team page or scouting form, then returns to the Event tab, and only leaves Recon from there.']],
+  ['1.6.0', [
+    'Ask a teammate to scout a team from the Scout tab or a team’s page, with a note, and flag a team as Scout ASAP. Jobs show at the top of their Scout tab and clear once they scout it.',
+    'Your scouting order: the Scout tab shows which teams to scout next, ASAP jobs first, then the teams in our upcoming matches.',
+    'Notifications (Team settings → Notifications) for new jobs and ASAP requests, and a heads-up about 10 minutes before a team in your order plays.',
+    'Season best loads at big events: Recon remembers each team’s season, waits out VEX Events when it is busy, and marks a team that couldn’t load instead of showing no skills.',
+    'The Skills and Rankings options are behind a small corner button, so the lists start higher up.',
+    'Folding sections ease open and shut, and all motion is softer at the same speed.',
+    'A team’s page shows its school and, on the next line, where it’s from. Find an event opens on Coming up.']],
+  ['1.5.0', [
+    'When the finals bracket is out, a notice on the Matches tab opens the whole bracket, with arrows from each matchup to the one its winner plays next.',
+    'Every team’s page has a This event section: rank, record, win points with AP and SP, skills, and an Advanced stats fold-out (OPR, DPR, CCWM).',
+    'Rankings are laid out like the VEX Events app, one card per team, sortable by Rank, OPR, DPR or CCWM, with AP and SP explained.',
+    'Team pages are organised into folding sections, and team names in match lists are plain pills.',
+    'The winning alliance’s box is a solid, stronger colour, and match cards line up.',
+    'Switching tabs is faster, especially to and from Matches.']],
   ['1.4.0', [
     'The Skills tab shows how many driver and autonomous runs each team has done at this event.',
     'Tap a match on a team’s page to jump to it in Matches → By team.',
@@ -947,7 +968,7 @@ function vHome() {
 
 // Livestream card on the Event home, only when the event has a stream (listed on VEX Events or pasted by the team).
 function streamCard(e, stat) {
-  const u = streamOf(e); if (!u) return '';
+  const u = JUMPER_ON && streamOf(e); if (!u) return '';
   const live = stat.cls === 'now', mine = !!webUrl(e.stream), own = vodsOf(e).length > 0;
   return `<div class="card stream"><div class="nhead"><h2>Livestream</h2>${live ? '<span class="chip live-c"><span class="livedot"></span>Live now</span>' : ''}</div>
   <p class="mut meta">${esc(streamName(u))} · ${mine ? (spec ? 'added by ' + esc(US) : 'added by your team') : 'listed on VEX Events'}</p>
@@ -1001,7 +1022,7 @@ function vWatchRest(e) {
 // server's key, open VEX Match Jumper at that match. The server answers one event at a time, so the list fills in as it goes and
 // waits whenever VEX Events asks it to slow down. Built once like the Livestream sheet so the video doesn't restart on a redraw.
 let TS = { team: '', run: 0, busy: false, msg: '', err: '', info: null, evs: [], got: {}, yt: true, v: '', at: 0, on: '' };
-const tsCard = () => `<div class="card"><h2>Team streams</h2><p class="mut">Type a team number to find every livestream of it playing this season, and jump straight to each of its matches.</p><div class="foot"><button class="pb" data-act="tsopen" data-t="">${IC_PLAY}Find a team’s streams</button></div></div>`;
+const tsCard = () => !JUMPER_ON ? '' : `<div class="card"><h2>Team streams</h2><p class="mut">Type a team number to find every livestream of it playing this season, and jump straight to each of its matches.</p><div class="foot"><button class="pb" data-act="tsopen" data-t="">${IC_PLAY}Find a team’s streams</button></div></div>`;
 // VEX Events names repeat the program and game ("… | VEX V5 Robotics Competition™ (HS): Override™ Tournament @ Venue"): keep the part people say
 const tsName = n => String(n || '').replace(/VEX V5 Robotics Competition(™)?( -)?\s*(\((HS|MS|Blended|High School|Middle School)\))?:?/gi, ' ').replace(/[\w-]+™\s*(Tournament)?/g, ' ').replace(/\s*[|:]\s*(?=[|@(]|$)/g, ' ').replace(/^\s*[|:-]\s*|\s*[|:-]\s*$/g, '').replace(/\s{2,}/g, ' ').trim() || String(n || '');
 const tsKind = u => /^(YouTube|Vimeo)/.test(streamName(u)) ? streamName(u).split(' ')[0] : u ? 'other' : '';
@@ -1129,6 +1150,7 @@ function vMore() {
 }
 
 function streamFold(e, sku) {
+  if (!JUMPER_ON) return '';
   const listed = webUrl(e.webcast), mine = webUrl(e.stream);
   const said = listed ? `<p class="mut">VEX Events lists this stream: <a href="${esc(listed)}" target="_blank" rel="noopener">${esc(streamName(listed))}</a>. Paste another link below to show that one instead.</p>`
     : sku ? '<p class="mut">VEX Events doesn’t list a stream for this event yet (Recon checks every 15 minutes). If you know where it’s streamed, paste the link and everyone on the team, and spectators, get a Watch button on the Event home.</p>'
@@ -1384,7 +1406,7 @@ function vMatches() {
   if (!evObj()) return empty('Pick an event first.');
   const hasElim = elimMatches().length > 0; if (mf === 'bracket' && !hasElim) mf = mfPrev;
   const all = matches(), inT = m => m.red.includes(mfT) || m.blue.includes(mfT), list = mf === 'bracket' ? [] : mf === 'all' ? all : mf === 'team' ? (mfT ? all.filter(inT) : []) : all.filter(m => side(m));
-  const st = stats(), me = st.by.get(US), playedN = all.filter(m => side(m) && scored(m)).length, jump = jumpable(evObj()), evNow = evObj();
+  const st = stats(), me = st.by.get(US), playedN = all.filter(m => side(m) && scored(m)).length, jump = JUMPER_ON && jumpable(evObj()), evNow = evObj();
   const rankChip = me && me.rank != null ? `<span class="hchip">Rank ${me.rank} of ${teams().length}</span>` : '';
   if (mf === 'bracket') return `<button class="link back" data-act="bkback">‹ Matches</button>${vBracket()}`; // the bracket gets the whole page, with a way back
   const finals = elimMatches().length ? ser5() : null;
@@ -1401,7 +1423,7 @@ function vMatches() {
     const s = side(m), o = !spec && open[m.id], ps = mf === 'team' ? (m.red.includes(mfT) ? 'red' : 'blue') : s, ours = mf !== 'all' && !!ps; // Our matches: our alliance is always the left column, and the score reads us–them
     const sides = [['r', 'Red alliance', m.red, 'red'], ['b', 'Blue alliance', m.blue, 'blue']]; if (ours && ps === 'blue') sides.reverse();
     const rel = mf === 'team' ? miRow(IC_PEOPLE, `<b>${esc(mfT)}</b> with ${m[ps].filter(x => x !== mfT).map(esc).join(', ') || '–'} <span aria-hidden="true">·</span> against ${m[ps === 'red' ? 'blue' : 'red'].map(esc).join(', ')}`) : '';
-    return `<div class="card mcard ${s ? 'us' : ''}"><div class="mhead" ${spec ? '' : 'data-act="mopen" role="button" aria-expanded="' + !!o + '"'} data-id="${m.id}"><span class="num">${esc(m.label)}</span><span class="grow"></span>${vodAt(evNow, m) || (jump && m.mid && (m.ran || scored(m))) ? `<button type="button" class="mvid" data-act="jump" data-id="${esc(m.id)}" aria-label="Watch ${esc(m.label)} in the livestream">${IC_PLAY}Watch</button>` : ''}${spec ? '' : `<span class="chev ${o ? 'up' : ''}" aria-hidden="true">›</span>`}</div>
+    return `<div class="card mcard ${s ? 'us' : ''}"><div class="mhead" ${spec ? '' : 'data-act="mopen" role="button" aria-expanded="' + !!o + '"'} data-id="${m.id}"><span class="num">${esc(m.label)}</span><span class="grow"></span>${JUMPER_ON && (vodAt(evNow, m) || (jump && m.mid && (m.ran || scored(m)))) ? `<button type="button" class="mvid" data-act="jump" data-id="${esc(m.id)}" aria-label="Watch ${esc(m.label)} in the livestream">${IC_PLAY}Watch</button>` : ''}${spec ? '' : `<span class="chev ${o ? 'up' : ''}" aria-hidden="true">›</span>`}</div>
     ${whenRow(m, rel)}<div class="vs">${sides.map(([c, l, arr, col]) => sideBox(m, c, l, arr, col, !ours && s === col)).join('')}</div>
     ${o ? `<div class="mx ${justOpened === m.id ? 'reveal' : ''}">` + (s ? `<h3>Strategy</h3>${noteBox('match', m.id, 'strat', 'Our strategy for this match…')}<h3>Our alliance</h3>${noteBox('match', m.id, 'ally', 'What our partner said / their plan…')}<h3>Opposition</h3>${noteBox('match', m.id, 'opp', 'Weaknesses, tendencies…')}`
         : `<h3>Notes</h3>${noteBox('match', m.id, 'gen', 'What happened in this match…')}`) + `<div class="foot"><button class="d" data-act="clearmatch" data-id="${m.id}">Clear all notes for this match</button><button class="d" data-act="delmatch" data-id="${m.id}">Delete match</button></div></div>` : ''}</div>`
@@ -1722,7 +1744,7 @@ function teamSub(t) {
 function vTeam(num) {
   const head = (title, sub, act) => `<div class="sheethead"><div class="grow"><h2>${title}</h2>${sub ? `<div class="mut">${sub}</div>` : ''}</div>${act || ''}<button data-act="close">Close</button></div>`;
   const ms = matches().filter(m => m.red.includes(num) || m.blue.includes(num));
-  const tm = teamMatches(num), matchesCard = fold('d-tmatches', 'Matches', tm.body + `<div class="foot"><button class="pb" data-act="tsopen" data-t="${esc(num)}">${IC_PLAY}Streams from all their events</button></div>`, false, tm.sub);
+  const tm = teamMatches(num), matchesCard = fold('d-tmatches', 'Matches', tm.body + (JUMPER_ON ? `<div class="foot"><button class="pb" data-act="tsopen" data-t="${esc(num)}">${IC_PLAY}Streams from all their events</button></div>` : ''), false, tm.sub);
   if (spec) { // spectators get the public side only: this event, season stats and matches. No scouting, notes or picklist.
     const t = teams().find(x => x.number === num) || { number: num, name: '', school: '' };
     return head(`<span class="num">${esc(num)}</span> ${esc(t.name)}`, teamSub(t)) + eventCard(num) + matchesCard + seasonCard(num);
@@ -2035,13 +2057,13 @@ document.addEventListener('click', e => {
     const t = b.dataset.t, id = b.dataset.id, already = tab === 'matches' && mf === 'team' && mfT === t; mTeam = null; tab = 'matches'; ls('tab', tab); mf = 'team'; ls('mf', mf); mfT = t; ls('mft', mfT); navAnim = 'fwd'; render();
     const c = document.querySelector(`#app .mhead[data-id="${id}"]`)?.closest('.card'); if (c) setTimeout(() => { c.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'center' }); flash(c) }, already ? SLIDE_MS + 150 : 150);
   }
-  else if (a === 'watch') openOut(streamOf(evObj()));
-  else if (a === 'jumper') openOut(jumperUrl(evObj()));
-  else if (a === 'jump') { const m = S.matches.find(x => x.id === b.dataset.id); if (m) { if (vodAt(evObj(), m)) watchMatch(m, true); else openOut(jumperUrl(evObj(), m)) } }
-  else if (a === 'wopen') { const e = evObj(), vs = vodsOf(e), v = vs.find(x => !x.e) || vs[vs.length - 1]; W = { team: teams().some(t => t.number === US) ? US : '', id: '', v: v ? v.v : '', at: 0 }; mTeam = ':watch'; render() }
+  else if (a === 'watch' && JUMPER_ON) openOut(streamOf(evObj()));
+  else if (a === 'jumper' && JUMPER_ON) openOut(jumperUrl(evObj()));
+  else if (a === 'jump' && JUMPER_ON) { const m = S.matches.find(x => x.id === b.dataset.id); if (m) { if (vodAt(evObj(), m)) watchMatch(m, true); else openOut(jumperUrl(evObj(), m)) } }
+  else if (a === 'wopen' && JUMPER_ON) { const e = evObj(), vs = vodsOf(e), v = vs.find(x => !x.e) || vs[vs.length - 1]; W = { team: teams().some(t => t.number === US) ? US : '', id: '', v: v ? v.v : '', at: 0 }; mTeam = ':watch'; render() }
   else if (a === 'wgo') { const m = S.matches.find(x => x.id === b.dataset.id); if (m) watchMatch(m, false) }
   else if (a === 'wyt') openOut(ytWatch(W.v, W.at));
-  else if (a === 'tsopen') tsOpen(b.dataset.t || '');
+  else if (a === 'tsopen' && JUMPER_ON) tsOpen(b.dataset.t || '');
   else if (a === 'tsfind') { const t = norm(($('#tsin') || {}).value); if (t) tsFind(t, t === TS.team && !!TS.evs.length); else { TS.err = 'Type a team number first.'; tsPaint() } }
   else if (a === 'tsgo') tsGo(b.dataset.sku, b.dataset.mid);
   else if (a === 'tsout') openOut(b.dataset.u);
