@@ -238,6 +238,29 @@ async function ytVods(x, link, start, end) {
   }
   return out.sort((a, b) => a.s - b.s);
 }
+// The channel id behind a YouTube @handle, username or custom link, so the app can embed that channel's live stream
+// (youtube.com/embed/live_stream?channel=UC...). Uses the YouTube key when there is one, else the channel page. "" if it can't be
+// found; a miss is remembered for 30 minutes, a hit for good. Shared by every team in "_cache".
+async function ytChannelFor(db, x, link) {
+  const l = ytLink(link); if (!l) return "";
+  if (l.channel) return l.channel;
+  if (!(l.handle || l.user || l.page)) return "";
+  const cache = new Store(db, "", "_cache"), key = "ytch_" + hashStr(link), doc = await cache.get(key);
+  if (doc && (doc.id || Date.now() - doc.t < 30 * 60000)) return doc.id || "";
+  let id = "";
+  try {
+    if (x.hasYt && (l.handle || l.user)) {
+      const it = ((await x.yt("/channels?part=id&" + (l.handle ? "forHandle=" + encodeURIComponent(l.handle) : "forUsername=" + encodeURIComponent(l.user)))).items || [])[0];
+      id = (it && it.id) || "";
+    }
+    if (!id) {
+      const html = await x.page(l.page || (l.handle ? "https://www.youtube.com/@" + encodeURIComponent(l.handle.slice(1)) : "https://www.youtube.com/user/" + encodeURIComponent(l.user)));
+      id = (html.match(/"externalId":"(UC[\w-]{22})"/) || html.match(/"channelId":"(UC[\w-]{22})"/) || html.match(/\/channel\/(UC[\w-]{22})/) || [])[1] || "";
+    }
+  } catch (err) { /* best effort: the app then offers a link out instead of an embedded channel */ }
+  await cache.set(key, { t: Date.now(), id });
+  return id;
+}
 const hashStr = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33) ^ s.charCodeAt(i); return (h >>> 0).toString(36); };
 // ytVods through the shared cache: the list, or null when YouTube couldn't be read (the last good list is kept and retried soon)
 async function vodsFor(db, x, sku, link, start, end) {
@@ -868,7 +891,8 @@ export async function onRequest(ctx) {
         const list = await teamEventMatches(db, x, doc.team, ev), link = linkOf(ev);
         let vods = null;
         if (x.hasYt && ytLink(link) && list.some((m) => m.ran)) vods = await vodsFor(db, x, ev.sku, link, ev.start, ev.end);
-        return json({ ok: true, sku: ev.sku, link, matches: list, vods: vods || [], ytok: vods !== null });
+        let ch = ""; try { ch = x.left() > 2 ? await ytChannelFor(db, x, link) : ""; } catch (err) { /* the embed is a bonus */ }
+        return json({ ok: true, sku: ev.sku, link, matches: list, vods: vods || [], ytok: vods !== null, ch });
       } catch (err) {
         if (x.limited()) return json({ ok: true, wait: x.limited() }); // VEX Events asked us to slow down: the phone waits and asks again
         throw err;
@@ -1094,6 +1118,19 @@ export async function onRequest(ctx) {
             if (list && (old.vodsrc !== link || JSON.stringify(list) !== JSON.stringify(old.vods || []) || (ended && !old.vodsdone))) {
               await db.prepare("UPDATE docs SET json = json_set(json, '$.vods', json(?1), '$.vodsrc', ?2, '$.vodsdone', ?3) WHERE collection = ?4 AND id = ?5")
                 .bind(JSON.stringify(list), link, ended ? 1 : 0, rec.store + "/events", eid).run();
+              vdChanged = true;
+            }
+          }
+        }
+        // The channel id for a YouTube @handle link, so the app can embed the channel's live stream when it can't skip to matches
+        const yl = ytLink(link);
+        if (yl && (yl.handle || yl.user || yl.page) && old.ytchsrc !== link && x.left() > 3) {
+          const ck = "_ch_" + eid, cl = await store.get(ck);
+          if (!cl || Date.now() - cl.t > 10 * 60000) {
+            await store.set(ck, { t: Date.now() });
+            const id = await ytChannelFor(db, x, link);
+            if (id) {
+              await db.prepare("UPDATE docs SET json = json_set(json, '$.ytch', ?1, '$.ytchsrc', ?2) WHERE collection = ?3 AND id = ?4").bind(id, link, rec.store + "/events", eid).run();
               vdChanged = true;
             }
           }

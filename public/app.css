@@ -380,3 +380,4 @@ nav button{position:relative}
 .tsev>summary h2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .tsev .wrow{gap:var(--s-2);padding-left:10px;padding-right:10px}.tsev .wrow .num{min-width:40px;font-size:16px}.tsev .wts{min-width:44px}
 button.pb{display:inline-flex;align-items:center;gap:6px}button.pb svg{width:15px;height:15px;fill:currentColor;stroke:none;flex:none}
+.card>.mut .place{display:block}
