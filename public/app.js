@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const norm = s => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
 const slug = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const APP = { name: 'Recon', version: '1.8.0' };
+const APP = { name: 'Recon', version: '1.9.0' };
 // Signed in as one team: its number is "us" everywhere. Scout names are the team's own list (Team settings).
 let US = '', NAMES = [];
 const COLS = ['events', 'teams', 'matches', 'notes', 'config', 'rankings', 'stats'];
@@ -254,7 +254,7 @@ const vodAt = (e, m) => m ? vodIn(vodsOf(e), m.ran) : null;
 const ytEmbed = (v, at) => `https://www.youtube-nocookie.com/embed/${encodeURIComponent(v)}?enablejsapi=1&autoplay=1&playsinline=1&rel=0${at ? '&start=' + at : ''}`;
 const ytWatch = (v, at) => `https://www.youtube.com/watch?v=${encodeURIComponent(v)}${at ? '&t=' + at + 's' : ''}`;
 const hms = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0') };
-let W = { team: '', id: '', v: '', at: 0, src: '', note: '' }; // the Livestream sheet: team picked, match playing, the video and where in it (src: an embed address when it isn't a YouTube video Recon can seek)
+let W = { mode: 'team', qt: '', qm: '', id: '', v: '', at: 0, src: '', note: '', sync: false }; // the Livestream sheet: how it searches (by team or match) and what was typed, match playing, the video and where in it (src: an embed address when it isn't a YouTube video Recon can seek)
 
 async function api(path, body) {
   let r;
@@ -846,6 +846,10 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
   <div class="foot"><span class="grow"></span><button class="d" data-act="logout">Log out</button></div></details>`;
 // What's new, in plain words (the full history is CHANGELOG.md). Newest first; add a line here when something users will notice changes.
 const CHANGES = [
+  ['1.9.0', [
+    'One Watch livestream button, at the top right of the Event home beside your name, replaces the Livestream card and its two buttons that did the same thing.',
+    'The livestream screen has a Find a match section: search by team number or by match number, and tap a result to jump the video to that match.',
+  ]],
   ['1.8.0', [
     'The livestream plays inside Recon. Watch live, Watch, Find a match and the match Watch buttons no longer send you to another site: they open the stream in a player right in the app, for YouTube videos, YouTube channels’ live streams, Vimeo and Twitch.',
     'The Scout form shows the team’s school under its name.',
@@ -1010,37 +1014,28 @@ function vHome() {
     ${whenRow(next)}<div class="vs">${sides.map(([c, l, arr, col]) => `<div class="side ${c} ${s === col ? 'mine' : ''}"><span>${l}</span>${chips(next, arr)}</div>`).join('')}</div></div>`;
   }
   const jh = jobsHome(), jTop = myJobs().some(a => a.asap); // ASAP jobs go above everything else
-  return `<div class="home"><div class="greet"><div><p class="live ${stat.cls}">${stat.html}</p><h1>${spec ? esc(teamInfo.name || US) : esc(name || US)}${!spec && name ? ' <button class="link namechg" data-act="setname" data-v="">Change</button>' : ''}</h1></div></div>
+  return `<div class="home"><div class="greet"><div class="gname"><p class="live ${stat.cls}">${stat.html}</p><h1>${spec ? esc(teamInfo.name || US) : esc(name || US)}${!spec && name ? ' <button class="link namechg" data-act="setname" data-v="">Change</button>' : ''}</h1></div>${JUMPER_ON && streamOf(e) ? `<button class="p gwatch" data-act="watch" aria-label="Watch the livestream">${IC_PLAY}Watch livestream</button>` : ''}</div>
   ${jTop ? jh : ''}<section class="panel"><div class="phead"><h2>Event overview</h2></div>${rankStat(st, me, ts)}${recStat(ours)}</section>
-  ${jTop ? '' : jh}${nx}${streamCard(e, stat)}${AGENDA_ON ? agendaCard(e) : ''}</div>`;
+  ${jTop ? '' : jh}${nx}${AGENDA_ON ? agendaCard(e) : ''}</div>`;
 }
 
-// Livestream card on the Event home, only when the event has a stream (listed on VEX Events or pasted by the team).
-function streamCard(e, stat) {
-  const u = JUMPER_ON && streamOf(e); if (!u) return '';
-  const live = stat.cls === 'now', mine = !!webUrl(e.stream), own = vodsOf(e).length > 0;
-  return `<div class="card stream"><div class="nhead"><h2>Livestream</h2>${live ? '<span class="chip live-c"><span class="livedot"></span>Live now</span>' : ''}</div>
-  <p class="mut meta">${esc(streamName(u))} · ${mine ? (spec ? 'added by ' + esc(US) : 'added by your team') : 'listed on VEX Events'}</p>
-  <div class="foot">${own ? '<button data-act="wopen">Find a match</button>' : ''}<button class="p" data-act="watch">${IC_PLAY}${live ? 'Watch live' : 'Watch'}</button></div>
-  ${own ? '<p class="mut hint">Find a match plays the stream here and skips straight to any team’s matches.</p>' : playable(e) ? `<p class="mut hint">Plays right here in Recon. ${esc(noJump(e))}</p>` : '<p class="mut hint">Recon can’t play this kind of link here, so Watch opens it in a new tab.</p>'}</div>`;
-}
-
-// The Livestream sheet: Recon's own player, a team picker and that team's matches; tapping one jumps the video straight to it.
-// render() runs every few seconds as data syncs, so the player is built once and only the list below it is redrawn (and only
-// when it changed), or the video would restart.
+// The Livestream sheet (opened by Watch livestream in the Event header): Recon's own player, then Find a match: search by team number or
+// by match number, and tapping a result jumps the video straight to that match.
+// render() runs every few seconds as data syncs, so the player and the search box are built once and only the results below them are
+// redrawn (and only when they changed), or the video would restart and the keyboard would close.
 function watchMatch(m, fromCard) {
   const j = vodAt(evObj(), m); if (!j) return;
-  if (fromCard || !W.team || !(m.red.includes(W.team) || m.blue.includes(W.team))) W.team = m.red.includes(US) || m.blue.includes(US) ? US : (W.team && (m.red.includes(W.team) || m.blue.includes(W.team))) ? W.team : '';
   W.id = m.id; W.src = ''; W.note = '';
+  if (fromCard) { W.mode = 'match'; W.qm = m.label; W.sync = true } // coming from a match card: show that match
   if (mTeam === ':watch') wPlay(j.v, j.at); else { W.v = j.v; W.at = j.at; mTeam = ':watch' }
   render();
 }
-// Watch live / Watch / a match with no way to skip to it: play the event's stream in the Livestream sheet, on the live video (or the
+// Watch livestream / Watch / a match with no way to skip to it: play the event's stream in the Livestream sheet, on the live video (or the
 // latest one) when Recon has the stream's videos, else the stream as linked. m = the match that was asked for, if any.
 function wOpen(e, m) {
   const vs = vodsOf(e), live = vs.find(x => !x.e) || vs[vs.length - 1], em = live ? { v: live.v } : streamEmbed(e);
   if (!em) { openOut(streamOf(e)); return }
-  W = { team: teams().some(t => t.number === US) ? US : '', id: '', v: em.v || '', at: 0, src: em.src || '', note: '' };
+  W = { mode: 'team', qt: teams().some(t => t.number === US) ? US : '', qm: '', id: '', v: em.v || '', at: 0, src: em.src || '', note: '', sync: true };
   if (m && !vs.length) W.note = `${m.label} started${tOf(m.ran) ? ' at ' + tOf(m.ran) : ''}. ${noJump(e)} The stream plays from the live point instead.`;
   else if (!vs.length) W.note = noJump(e);
   mTeam = ':watch'; render();
@@ -1051,32 +1046,60 @@ function ytSeek(f, v, at) {
   if (f.dataset.v === v) { const cmd = (func, args) => f.contentWindow && f.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args }), '*'); cmd('seekTo', [at, true]); cmd('playVideo', []) }
   else { f.src = ytEmbed(v, at); f.dataset.v = v }
 }
+const W_MODES = { team: ['By team', 'Team number, e.g. 52111A', 'Find a match by team number'], match: ['By match', 'Match number, e.g. Q12 or 12', 'Find a match by match number'] };
+function wFindHTML() {
+  return `<div class="card wfind"><h2>Find a match</h2>
+  <div class="seg" role="group" aria-label="Search by">${Object.entries(W_MODES).map(([k, x]) => `<button type="button" data-act="wfmode" data-v="${k}">${x[0]}</button>`).join('')}</div>
+  <input id="wq" type="search" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search"></div>`;
+}
+function wSyncFind() { // put the search box and its switch in step with W (when the mode or the text was changed by code)
+  const q = $('#wq'); if (!q) return;
+  document.querySelectorAll('#wfind .seg button').forEach(b => { const on = b.dataset.v === W.mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on) });
+  const x = W_MODES[W.mode] || W_MODES.team; q.placeholder = x[1]; q.setAttribute('aria-label', x[2]);
+  const v = W.mode === 'match' ? W.qm : W.qt; if (q.value !== v) q.value = v;
+  W.sync = false;
+}
 function watchPaint() {
   const mb = $('#mbody'), e = evObj();
   if (!e || !playable(e)) { mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2></div><button data-act="close">Close</button></div><div class="card"><p class="mut">This event’s stream can’t be played here any more.</p></div>`; return }
   let box = $('#wplay');
   if (!box) {
-    mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2><div class="mut">${esc(streamName(streamOf(e)))}</div></div><button data-act="close">Close</button></div><div class="wplay" id="wplay"></div><div id="wrest"></div>`;
-    box = $('#wplay');
+    mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2><div class="mut">${esc(streamName(streamOf(e)))}</div></div><button data-act="close">Close</button></div><div class="wplay" id="wplay"></div><div id="wfind"></div><div id="wrest"></div>`;
+    box = $('#wplay'); W.sync = true;
   }
   if ((W.v || W.src) && !box.querySelector('iframe')) box.innerHTML = `<iframe src="${esc(W.src || ytEmbed(W.v, W.at))}" data-v="${esc(W.src ? '' : W.v)}" title="Event livestream" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
-  const rest = $('#wrest'), h = vWatchRest(e);
-  if (rest.dataset.h !== h) { rest.innerHTML = h; rest.dataset.h = h }
+  const fd = $('#wfind'), has = vodsOf(e).length > 0; // searching only makes sense when Recon can skip to matches
+  if (has && !fd.firstChild) { fd.innerHTML = wFindHTML(); W.sync = true } else if (!has && fd.firstChild) fd.innerHTML = '';
+  if (has && W.sync) wSyncFind();
+  wRest();
+}
+function wRest() {
+  const rest = $('#wrest'), e = evObj(); if (!rest || !e) return;
+  const h = vWatchRest(e); if (rest.dataset.h !== h) { rest.innerHTML = h; rest.dataset.h = h }
 }
 function vWatchRest(e) {
   if (!vodsOf(e).length) { // nothing to skip to: the stream plays above, with the reason and a way out to the original
     const u = streamOf(e);
     return `<div class="card"><p class="mut">${esc(W.note || noJump(e))}</p></div><div class="foot"><button data-act="wext" data-u="${esc(u)}">Open on ${esc(streamName(u).split(' ')[0])}</button></div>`;
   }
-  const tm = W.team, all = matches(), list = all.filter(m => !tm || m.red.includes(tm) || m.blue.includes(tm));
-  const ok = list.map(m => [m, vodAt(e, m)]).filter(x => x[1]), missing = list.length - ok.length;
-  const tl = (arr, col) => `<span class="wt ${col}">${arr.map(t => t === tm ? `<b>${esc(t)}</b>` : esc(t)).join(' ')}</span>`;
-  const row = ([m, j]) => `<button type="button" class="wrow ${W.id === m.id ? 'on' : ''}" data-act="wgo" data-id="${esc(m.id)}" aria-current="${W.id === m.id}"><span class="num">${esc(m.label)}</span><span class="wteams">${tl(m.red, 'red')}${tl(m.blue, 'blue')}</span>${scored(m) ? `<span class="wsc"><span class="red">${m.rs}</span>–<span class="blue">${m.bs}</span></span>` : ''}<span class="wts mut">${hms(j.at + LEAD)}</span></button>`;
-  const who = tm ? esc(tm) + '’s' : 'the';
-  return `<div class="card wpick">${dd('wteam', tm, [['', 'All teams'], ...teams().map(t => [t.number, t.number + (t.name ? ' · ' + t.name : '')])], { value: tm, label: 'Team to show matches for' })}</div>
-  ${ok.length ? `<div class="wlist">${ok.map(row).join('')}</div>` : `<div class="card"><p class="mut">None of ${who} matches are in the stream yet. They show up here once they’ve been played.</p></div>`}
-  ${ok.length && missing ? `<p class="mut hint">${missing} more of ${who} matches ${missing === 1 ? 'hasn’t' : 'haven’t'} been played yet or ${missing === 1 ? 'isn’t' : 'aren’t'} in the stream.</p>` : ''}
-  <div class="foot">${tm ? `<button data-act="tsopen" data-t="${esc(tm)}">${esc(tm)} at other events</button>` : ''}<button data-act="wyt">Open on YouTube</button></div>
+  const all = matches(), byTeam = W.mode !== 'match', q = (byTeam ? W.qt : W.qm).toUpperCase().replace(/[\s#]/g, '');
+  const lab = m => m.label.toUpperCase().replace(/[\s#]/g, '');
+  const isTeam = t => byTeam && !!q && t.toUpperCase().startsWith(q);
+  const hit = !q ? [] : byTeam ? all.filter(m => m.red.concat(m.blue).some(t => isTeam(t))) : all.filter(m => lab(m).startsWith(q) || (/^\d/.test(q) && lab(m).replace(/^[A-Z]+/, '').startsWith(q)));
+  if (!byTeam) hit.sort((a, b) => (lab(b) === q || lab(b) === 'Q' + q) - (lab(a) === q || lab(a) === 'Q' + q)); // an exact match first
+  const shown = !q ? all.filter(m => vodAt(e, m)).slice(-8).reverse() : hit; // nothing typed: the latest matches in the stream
+  const ok = shown.map(m => [m, vodAt(e, m)]), play = ok.filter(x => x[1]), missing = ok.length - play.length, rows = (byTeam ? play : ok).slice(0, 40);
+  const tl = (arr, col) => `<span class="wt ${col}">${arr.map(t => isTeam(t) ? `<b>${esc(t)}</b>` : esc(t)).join(' ')}</span>`;
+  const body = (m, j) => `<span class="num">${esc(m.label)}</span><span class="wteams">${tl(m.red, 'red')}${tl(m.blue, 'blue')}</span>${scored(m) ? `<span class="wsc"><span class="red">${m.rs}</span>–<span class="blue">${m.bs}</span></span>` : ''}<span class="wts mut">${j ? hms(j.at + LEAD) : 'Not in stream'}</span>`;
+  const row = ([m, j]) => j ? `<button type="button" class="wrow ${W.id === m.id ? 'on' : ''}" data-act="wgo" data-id="${esc(m.id)}" aria-current="${W.id === m.id}">${body(m, j)}</button>` : `<div class="wrow off">${body(m, null)}</div>`;
+  const tnum = byTeam && /^\d{1,5}[A-Z]?$/.test(q) ? q : '';
+  let head;
+  if (!q) head = rows.length ? 'Latest matches in the stream' : 'Matches show up here once they’ve been played.';
+  else if (!rows.length) head = byTeam ? `No matches in this stream for ${esc(q)}.` : `No match “${esc(W.qm.trim())}” in this event.`;
+  else head = byTeam ? `${play.length} ${play.length === 1 ? 'match' : 'matches'} with ${esc(q)}` : `${ok.length} ${ok.length === 1 ? 'match' : 'matches'} for “${esc(W.qm.trim())}”`;
+  const more = (hit.length > 40 ? `<p class="mut hint">Showing the first 40. Type more to narrow it down.</p>` : '') + (byTeam && missing ? `<p class="mut hint">${missing} more ${missing === 1 ? 'match' : 'matches'} with ${esc(q)} ${missing === 1 ? 'hasn’t' : 'haven’t'} been played yet or ${missing === 1 ? 'isn’t' : 'aren’t'} in the stream.</p>` : '');
+  return `<p class="mut hint whead" role="status">${head}</p>${rows.length ? `<div class="wlist">${rows.map(row).join('')}</div>` : ''}${more}
+  <div class="foot">${tnum ? `<button data-act="tsopen" data-t="${esc(tnum)}">${esc(tnum)} at other events</button>` : ''}<button data-act="wyt">Open on YouTube</button></div>
   <p class="mut hint">Recon works out where each match is from when it started on VEX Events and when the stream went live on YouTube. If the stream dropped out partway through a day, matches after the gap can start a little late.</p>`;
 }
 
@@ -1221,8 +1244,8 @@ function streamFold(e, sku) {
   if (!JUMPER_ON) return '';
   const listed = webUrl(e.webcast), mine = webUrl(e.stream);
   const said = listed ? `<p class="mut">VEX Events lists this stream: <a href="${esc(listed)}" target="_blank" rel="noopener">${esc(streamName(listed))}</a>. Paste another link below to show that one instead.</p>`
-    : sku ? '<p class="mut">VEX Events doesn’t list a stream for this event yet (Recon checks every 15 minutes). If you know where it’s streamed, paste the link and everyone on the team, and spectators, get a Watch button on the Event home.</p>'
-    : '<p class="mut">Paste the link to the event’s stream and everyone on the team, and spectators, get a Watch button on the Event home.</p>';
+    : sku ? '<p class="mut">VEX Events doesn’t list a stream for this event yet (Recon checks every 15 minutes). If you know where it’s streamed, paste the link and everyone on the team, and spectators, get a Watch livestream button on the Event home.</p>'
+    : '<p class="mut">Paste the link to the event’s stream and everyone on the team, and spectators, get a Watch livestream button on the Event home.</p>';
   return `<details class="card fold" id="d-stream" ${det('d-stream', false)}><summary><h2>Livestream</h2>${streamOf(e) ? `<span class="mut fsub">${esc(streamName(streamOf(e)))}</span>` : ''}</summary>${said}
   <input id="evstream" type="url" inputmode="url" value="${esc(e.stream || '')}" placeholder="${listed ? 'Another stream link (optional)' : 'YouTube, Twitch or other stream link'}" aria-label="Livestream link" autocomplete="off" spellcheck="false">
   <p class="mut hint" id="streammsg" role="status">${mine && listed ? 'Showing your link instead of the VEX Events one. Clear the box to go back.' : ''}</p></details>`;
@@ -1893,7 +1916,6 @@ function ddPick(id, v, d) {
   if (id === 'evsel' && v === '+add') { tv = 'more'; ls('tv', tv); dState['d-more'] = true; render(); const el = $('#d-more'); if (el) el.scrollIntoView({ block: 'start' }) }
   else if (id === 'evsel') { ev = v; ls('ev', ev); render() }
   else if (id === 'mft') { mfT = v; ls('mft', mfT); render() }
-  else if (id === 'wteam') { W.team = v; render() }
   else if (id === 'scm') { flushDraft(); loadDraft(scTeam, v); render() }
   else if (id === 'as_to') { const el = $('#as_to'), hit = d.options.find(x => x[0] === v) || d.options[0]; if (el) { el.querySelector('.sv').textContent = hit[1]; el.querySelector('.sv').classList.toggle('ph', !v) } }
   else if (id === 'ebcty') { EB.f.country = v; EB.f.region = ''; EB.f.city = ''; ebPaint() }
@@ -2125,9 +2147,10 @@ document.addEventListener('click', e => {
     const t = b.dataset.t, id = b.dataset.id, already = tab === 'matches' && mf === 'team' && mfT === t; mTeam = null; tab = 'matches'; ls('tab', tab); mf = 'team'; ls('mf', mf); mfT = t; ls('mft', mfT); navAnim = 'fwd'; render();
     const c = document.querySelector(`#app .mhead[data-id="${id}"]`)?.closest('.card'); if (c) setTimeout(() => { c.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'center' }); flash(c) }, already ? SLIDE_MS + 150 : 150);
   }
-  else if ((a === 'watch' || a === 'wopen') && JUMPER_ON) wOpen(evObj());
+  else if (a === 'watch' && JUMPER_ON) wOpen(evObj());
   else if (a === 'jump' && JUMPER_ON) { const m = S.matches.find(x => x.id === b.dataset.id); if (m) { if (vodAt(evObj(), m)) watchMatch(m, true); else wOpen(evObj(), m) } }
-  else if (a === 'wgo') { const m = S.matches.find(x => x.id === b.dataset.id); if (m) watchMatch(m, false) }
+  else if (a === 'wgo') { const m = S.matches.find(x => x.id === b.dataset.id); if (m) { if (document.activeElement && document.activeElement.id === 'wq') document.activeElement.blur(); watchMatch(m, false) } }
+  else if (a === 'wfmode') { W.mode = b.dataset.v; W.sync = true; watchPaint() }
   else if (a === 'wyt') openOut(ytWatch(W.v, W.at));
   else if (a === 'tsopen' && JUMPER_ON) tsOpen(b.dataset.t || '');
   else if (a === 'tsfind') { const t = norm(($('#tsin') || {}).value); if (t) tsFind(t, t === TS.team && !!TS.evs.length); else { TS.err = 'Type a team number first.'; tsPaint() } }
@@ -2190,11 +2213,12 @@ document.addEventListener('input', e => {
   if (t.dataset.f && draft && tab === 'scout') { draft[t.dataset.f] = t.value; saveDraft() }
   else if (t.dataset.draft) { drafts[t.dataset.draft] = t.value; t.closest('.composer').classList.toggle('has', !!t.value.trim()) }
   else if (t.id === 'tsearch') { tq = t.value; filt(tq) }
+  else if (t.id === 'wq') { if (W.mode === 'match') W.qm = t.value; else W.qt = t.value; wRest() }
   else if (t.id === 'ebq') { EB.q = t.value; clearTimeout(ebT); ebT = setTimeout(ebLoad, 350) }
   else if (t.id === 'evstream') {
     const id = ev, val = t.value.trim(), ok = !val || webUrl(val), msg = $('#streammsg');
     if (msg) msg.textContent = ok ? '' : 'That doesn’t look like a link. It should start with https://';
-    clearTimeout(linkT); if (ok) linkT = setTimeout(() => { upd('events', id, { stream: val ? webUrl(val) : '' }); if (msg) msg.textContent = val ? 'Saved. The Watch button on the Event home uses this link.' : 'Cleared.' }, 600)
+    clearTimeout(linkT); if (ok) linkT = setTimeout(() => { upd('events', id, { stream: val ? webUrl(val) : '' }); if (msg) msg.textContent = val ? 'Saved. The Watch livestream button on the Event home uses this link.' : 'Cleared.' }, 600)
   }
   else if (t.id === 'evlink') { const id = ev, val = t.value.trim(); clearTimeout(linkT); linkT = setTimeout(() => upd('events', id, { link: val }), 600) }
 });

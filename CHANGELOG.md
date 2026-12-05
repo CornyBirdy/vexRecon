@@ -6,6 +6,14 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-05: One Watch livestream button, Find a match by team or match number
+
+### Changed
+- **One Watch livestream button.** The Livestream card on the Event home is gone (its Find a match and Watch live buttons did the same thing). A single **Watch livestream** button sits at the top right of the Event home, beside your name, and wraps under it on a narrow phone with a long name.
+- **The livestream screen is redesigned.** The player is on top, with a **Find a match** section below it: switch between **By team** and **By match**, type a team number (52111A) or a match number (Q12, or just 12), and tap a result to jump the video to that match. Team search also offers that team's streams at other events.
+- Opening the stream from a match's Watch button shows that match in the search.
+- Team streams (Event → More) stays as it was: it finds a team's streams across every event it entered, which the livestream screen (one event) doesn't.
+
 ## [1.8.0] - 2026-12-05: The livestream plays inside Recon
 
 ### Changed

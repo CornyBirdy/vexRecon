@@ -84,6 +84,9 @@ nav button.on{box-shadow:none;background:var(--a-soft);color:var(--accent-text)}
 .live.now { color: var(--success); }
 .livedot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 0 color-mix(in oklch, var(--success) 60%, transparent); animation: livePulse 1.8s ease-out infinite; flex: none; }
 @keyframes livePulse { 0% { box-shadow: 0 0 0 0 color-mix(in oklch, var(--success) 55%, transparent); } 70%, 100% { box-shadow: 0 0 0 9px transparent; } }
+.greet { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-3); }
+.greet .gname { min-width: 0; flex: 1 1 150px; }
+.gwatch { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 var(--s-3); font-size: 14px; font-weight: 600; white-space: nowrap; }
 .greet h1 { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .greet h1 .namechg { font-size: 14px; font-weight: 600; letter-spacing: 0; }
 

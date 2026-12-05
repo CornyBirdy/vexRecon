@@ -327,17 +327,15 @@ body.out #sync{display:none}
 body.mnames .chip.mc .nmw{grid-template-rows:1fr;opacity:1;visibility:visible;transition-delay:0s}
 .vs .side{min-width:0}
 
-/* livestream: the Event home card, and the Watch button on played match cards (opens the match in VEX Match Jumper) */
-.stream .foot button{display:inline-flex;align-items:center;gap:6px}
-.stream .foot svg,.mvid svg{width:15px;height:15px;fill:currentColor;stroke:none;flex:none}
-.stream .meta{margin:0}
-.chip.live-c{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:13px;font-weight:600;color:var(--success);background:var(--success-soft);border-color:transparent}
+/* livestream: the Watch livestream button in the Event header, and the Watch button on played match cards */
+.gwatch svg,.mvid svg{width:15px;height:15px;fill:currentColor;stroke:none;flex:none}
 button.mvid{min-height:30px;padding:0 var(--s-3);font-size:13px;display:inline-flex;align-items:center;gap:5px;color:var(--accent-text)}
 .mvid svg{width:12px;height:12px}
 /* Livestream sheet: Recon's own player and the picked team's matches; the player stays in view while the list scrolls */
 .wplay{position:sticky;top:calc(-12px - env(safe-area-inset-top,0px));z-index:2;margin:0 calc(-1 * var(--s-4)) var(--s-2);padding:calc(12px + env(safe-area-inset-top,0px)) var(--s-4) var(--s-2);background:inherit} /* sticks to the very top of the sheet's scroll area (#modal's top padding), so nothing shows above it */
 .wplay iframe{display:block;width:100%;aspect-ratio:16/9;border:0;border-radius:var(--r-md);background:var(--surface-sunken)}
-.wpick{padding:var(--s-3)}.wpick .sel{width:100%}
+.wfind{padding:var(--s-3)}.wfind h2{margin:0}.wfind .seg{margin:var(--s-2) 0}.wfind input{width:100%}
+.whead{margin:var(--s-3) 2px var(--s-2)}
 .wlist{display:flex;flex-direction:column;gap:var(--s-2)}
 button.wrow{display:flex;align-items:center;gap:var(--s-3);width:100%;min-height:52px;padding:var(--s-2) var(--s-3);text-align:left;border-radius:var(--r-md);font-weight:400}
 button.wrow .num{font-size:17px;min-width:64px;margin:0}
