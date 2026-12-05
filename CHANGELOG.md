@@ -6,6 +6,8 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-05: Livestreams, match jumping, notification fixes
+
 ### Added
 - **Watch the livestream.** When an event is streamed, the Event home shows a **Livestream** card (YouTube, Twitch and so on, with **Live now** while the event is on) and a **Watch live** button. The link comes from the event partner's listing on VEX Events (its Webcasts page; the VEX Events data Recon imports has no stream field). Recon checks it on import and every 15 minutes until the event ends, and keeps it after the event drops off that list. If VEX Events doesn't list one, anyone on the team can paste a link under Event → More → **Livestream**, and spectators see it too. The card is hidden when there's no stream.
 - **Jump straight to a match in the stream, with VEX Match Jumper.** For YouTube and Vimeo streams the Livestream card has **Find a match**, and every match that has been played gets a **Watch** button. Both open the stream in [VEX Match Jumper](https://jumper.robostem.org) (by RoboSTEM), which skips to the match. It opens with the event, our team and the stream already loaded. Match **Watch** buttons appear after the event's next update from VEX Events.
