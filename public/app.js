@@ -1516,8 +1516,9 @@ function vSkills() {
   const bc = best('c'), bd = best('d'), bp = best('p');
   const scopeName = scp === 'event' ? 'at this event' : 'this season';
   const sortName = { c: 'combined', d: 'driver', p: 'autonomous' }[sko];
-  return `<div class="card"><div class="nhead"><h2>Skills</h2><button type="button" class="ib sm" data-act="skview" aria-haspopup="listbox" aria-expanded="false" aria-label="Show and sort: ${scp === 'event' ? 'This event' : 'Season best'}, ${sortName}" title="Show and sort">${IC_LAYOUT}</button></div>
+  return `<div class="card"><div class="nhead"><h2>Skills</h2><button type="button" class="ib sm" data-act="skview" aria-haspopup="listbox" aria-expanded="false" aria-label="Sort by: ${sortName}" title="Sort">${IC_LAYOUT}</button></div>
   <p class="mut">Combined = driver skills + autonomous (programming) skills. Each team’s best at any event ${scp === 'event' ? 'is replaced by their scores at this event only' : 'this season'}. Teams with no skills run are listed last.</p>
+  ${segBar([['season', 'Season best'], ['event', 'This event']], scp, 'sksope')}
   ${got.length ? tiles([
     [bc ? fmt(bc.c) : '–', 'Highest combined', bc ? bc.team : ''],
     [bd ? fmt(bd.d) : '–', 'Highest driver', bd ? bd.team : ''],
@@ -2367,7 +2368,7 @@ document.addEventListener('click', e => {
   else if (a === 'bkback') { mf = mfPrev || 'ours'; ls('mf', mf); navAnim = 'back'; render() }
   else if (a === 'rklayout') { if (menuFor === b) { closeMenu(); return } showMenu(b, RK_LAYOUTS.map(([v, l]) => ({ v, html: esc(l), sel: v === rkv })), v => { if (v === rkv) return; rkv = v; ls('rkv', rkv); render() }, false) }
   else if (a === 'rksort') { rks = b.dataset.v; ls('rks', rks); render() }
-  else if (a === 'skview') { if (menuFor === b) { closeMenu(); return } const scNow = stDoc() ? sks : 'event'; showMenu(b, [['scope:season', 'Show: Season best'], ['scope:event', 'Show: This event'], ['sort:c', 'Sort: Combined'], ['sort:d', 'Sort: Driver'], ['sort:p', 'Sort: Auton']].map(([v, l]) => ({ v, html: l, sel: v === 'scope:' + scNow || v === 'sort:' + sko })), v => { const [k, x] = v.split(':'); if (k === 'scope') { sks = x; ls('sks', sks) } else { sko = x; ls('sko', sko) } render() }, false) }
+  else if (a === 'skview') { if (menuFor === b) { closeMenu(); return } showMenu(b, [['sort:c', 'Sort: Combined'], ['sort:d', 'Sort: Driver'], ['sort:p', 'Sort: Auton']].map(([v, l]) => ({ v, html: l, sel: v === 'sort:' + sko })), v => { const [k, x] = v.split(':'); if (k === 'scope') { sks = x; ls('sks', sks) } else { sko = x; ls('sko', sko) } render() }, false) }
   else if (a === 'sksope') { sks = b.dataset.v; ls('sks', sks); render() }
   else if (a === 'sksort') { sko = b.dataset.v; ls('sko', sko); render() }
   else if (a === 'refstats') refreshStats(true);
