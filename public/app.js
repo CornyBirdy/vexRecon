@@ -33,9 +33,15 @@ const cls = (m, n) => { if (n === US) return ''; const s = side(m, n); return s 
 const scored = m => m.rs != null && (m.rs || m.bs);
 // Disqualified teams in a match (worked out from the official records, see stats()), and who really won it: a DQ makes that team's alliance lose.
 const dqOf = m => (isQual(m) && scored(m) && stats().dq.get(m.id)) || [];
-const winnerOf = m => { if (!scored(m)) return ''; const d = dqOf(m); if (d.length) return m.red.includes(d[0]) ? 'blue' : 'red'; return m.rs === m.bs ? '' : m.rs > m.bs ? 'red' : 'blue' };
-// 'w' / 'l' / 't' for one team in a scored match
-const resFor = (m, n) => { const w = winnerOf(m), me = m.red.includes(n) ? 'red' : 'blue'; if (dqOf(m).includes(n)) return 'l'; return !w ? 't' : w === me ? 'w' : 'l' };
+// A DQ only costs the DQ'd team itself: it takes a loss, its partner keeps the result the scores gave, and the other alliance gets a win
+// (so with a DQ on the higher-scoring side both alliances can have won).
+const resFor = (m, n) => {
+  const d = dqOf(m), me = m.red.includes(n) ? 'red' : 'blue';
+  if (d.includes(n)) return 'l';
+  if (d.length && !(m[me].some(t => d.includes(t)))) return 'w';
+  return m.rs === m.bs ? 't' : (m.rs > m.bs) === (me === 'red') ? 'w' : 'l';
+};
+const winnersOf = m => !scored(m) ? [] : ['red', 'blue'].filter(c => m[c].some(t => resFor(m, t) === 'w'));
 // Clock format, kept per device ('' = the device's own, '12' = 6:34 pm, '24' = 18:34). Every time on screen goes through fmtT / fmtDT.
 const HOUR_OPT = () => { const h = ls('hr'); return h === '12' ? { hour12: true } : h === '24' ? { hourCycle: 'h23' } : {} };
 const fmtT = d => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', ...HOUR_OPT() });
@@ -1794,9 +1800,8 @@ function ebKick() { const el = $('#eb'); if (el && !el.closest('details:not([ope
 function filt(q) { q = q.toLowerCase(); document.querySelectorAll('#tl2 .trow').forEach(c => c.style.display = c.dataset.q.includes(q) ? '' : 'none') }
 
 // One alliance box: its label, its score (once the match is scored) and the teams. The winning alliance glows; a tie or an unscored match doesn't.
-const winner = winnerOf;
 function sideBox(m, c, label, arr, col, mine) {
-  const sc = scored(m), won = winner(m) === col, score = col === 'red' ? m.rs : m.bs;
+  const sc = scored(m), won = winnersOf(m).includes(col), score = col === 'red' ? m.rs : m.bs;
   return `<div class="side ${c} ${mine ? 'mine' : ''} ${won ? 'win' : ''}"><div class="shead"><span>${label}</span>${sc ? `<b class="ascore">${score}${won ? '<i class="sr"> (won)</i>' : ''}</b>` : ''}</div>${chips(m, arr)}</div>`;
 }
 let mnames = ls('mnames') === '1'; // show each team's name under its number on match cards
@@ -1884,7 +1889,7 @@ function vMatches() {
   let tw = 0, tl = 0, tt = 0;
   if (mf === 'team') {
     h += `<div class="card mteam">${dd('mft', mfT, [['', 'Pick a team…'], ...teams().map(t => [t.number, t.number + ' · ' + t.name])], { value: mfT, label: 'Team to show matches for' })}</div>`;
-    list.forEach(m => { if (!scored(m)) return; const red = m.red.includes(mfT), a = red ? m.rs : m.bs, b = red ? m.bs : m.rs; a > b ? tw++ : a < b ? tl++ : tt++; const r = resFor(m, mfT); if (r !== (a > b ? 'w' : a < b ? 'l' : 't')) { if (r === 'w') { tw++; tl-- } else if (r === 'l') { tl++; tw-- } } });
+    list.forEach(m => { if (!scored(m) || !(m.red.includes(mfT) || m.blue.includes(mfT))) return; const r = resFor(m, mfT); r === 'w' ? tw++ : r === 'l' ? tl++ : tt++ });
     if (mfT) h += `<p class="mut meta">${list.length} ${list.length === 1 ? 'match' : 'matches'} for <b>${esc(mfT)}</b>${tw + tl + tt ? ` · ${tw}W ${tl}L${tt ? ' ' + tt + 'T' : ''} so far` : ''}</p>`;
   }
   h += list.map(m => {
