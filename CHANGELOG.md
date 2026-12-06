@@ -6,6 +6,12 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+### Added
+- **Events with more than one stream.** Some multi-day events stream a different video each day, or one per division or field. Recon now keeps every link VEX Events lists for an event, and reads the videos behind all of them.
+- **Pick a stream in Watch livestream.** When an event has more than one stream, a Streams card shows each one (Day 1, Day 2…, or the label your team gave it) with when it started. Searching for a match, and each match's Watch button, pick the right day's video on their own by when the match was played. If streams overlap (one per field), the one whose label or title names the match's field wins.
+- **Add more than one stream link** in More → Livestream, each with an optional label like "Day 2". Your links replace the ones VEX Events lists; there's a button to start from the VEX Events links and add to them. One link works as before.
+- Team streams looks through all of an event's streams, so a team's matches on every day jump to the right video.
+
 ### Changed
 - The livestream player in Watch livestream and Team streams has its own clean controls instead of YouTube's: play and pause, a seek bar with the time, a Live button that jumps to the live edge (live streams), mute and fullscreen. The controls fade away while it plays and come back when you tap the video. Match jumping works as before.
 - Fullscreen turns the phone to landscape on its own and keeps Recon's controls on screen. On iPhone, which has no fullscreen for web video, the player fills the screen instead.

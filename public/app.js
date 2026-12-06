@@ -204,7 +204,16 @@ const JUMPER_ON = true;
 // (More → Livestream), which wins. Every stream plays inside Recon (see embedOf); VEX Match Jumper (jumper.robostem.org, by RoboSTEM) is
 // only offered as a small link for events VEX Events lists no stream for (its links take the event code, our team and a match's id).
 const webUrl = u => { try { const x = new URL(String(u || '').trim()); return /^https?:$/.test(x.protocol) ? x.href : '' } catch (err) { return '' } };
-const streamOf = e => (e && (webUrl(e.stream) || webUrl(e.webcast))) || '';
+// An event can have several streams (a different video each day, or one per division or field): e.streams = [{ u, l }] the team added (u = link,
+// l = an optional label like "Day 2"; e.stream is the first one, as older versions saved it) and e.webcasts = the links VEX Events lists.
+// The team's own links replace the listed ones. The stream most of Recon talks about is the first.
+const MAXL = 5;
+const cleanLinks = a => a.map(x => ({ u: webUrl(x && x.u), l: String((x && x.l) || '').trim().slice(0, 30) })).filter((x, i, r) => x.u && r.findIndex(y => (ytId(y.u) || y.u) === (ytId(x.u) || x.u)) === i).slice(0, MAXL); // the same video twice (watch?v= and youtu.be) is one stream
+const ownOf = e => { const l = cleanLinks(e && Array.isArray(e.streams) ? e.streams : []); return l.length ? l : e && webUrl(e.stream) ? [{ u: webUrl(e.stream), l: '' }] : [] };
+const listedOf = e => cleanLinks((e && Array.isArray(e.webcasts) && e.webcasts.length ? e.webcasts : e && e.webcast ? [e.webcast] : []).map(u => ({ u })));
+const linksOf = e => { const o = ownOf(e); return o.length ? o : listedOf(e) };
+const streamOf = e => (linksOf(e)[0] || {}).u || '';
+const linkKey = e => linksOf(e).map(l => l.u).join(' ');
 const streamName = u => { try { const x = new URL(u), h = x.hostname.replace(/^(www|m)\./, ''), ch = (x.pathname.match(/^\/(@[^/]+)/) || [])[1];
   return (/(^|\.)(youtube\.com|youtu\.be)$/.test(h) ? 'YouTube' : /(^|\.)twitch\.tv$/.test(h) ? 'Twitch' : /(^|\.)vimeo\.com$/.test(h) ? 'Vimeo' : /(^|\.)(facebook\.com|fb\.watch)$/.test(h) ? 'Facebook' : h) + (ch ? ' · ' + decodeURIComponent(ch) : '') } catch (err) { return '' } };
 // A YouTube link to one video (not a channel)
@@ -232,11 +241,11 @@ function embedOf(link, ch) {
   }
   return null;
 }
-const streamEmbed = e => { const l = streamOf(e); return l ? embedOf(l, e.ytchsrc === l ? e.ytch : '') : null };
+const streamEmbed = e => { for (const x of linksOf(e)) { const m = embedOf(x.u, e.ytchsrc === x.u ? e.ytch : ''); if (m) return m } return null };
 const playable = e => !!streamEmbed(e) || vodsOf(e).length > 0;
 // Why Recon can't jump to a match in this event's stream by itself (it still plays here, from the live point)
-const noJump = e => /^Vimeo/.test(streamName(streamOf(e))) ? 'Vimeo doesn’t say when a stream started, so Recon can’t skip to a match.'
-  : /^YouTube/.test(streamName(streamOf(e))) ? 'Skipping to a match isn’t available for this stream yet.'
+const noJump = (e, u) => /^Vimeo/.test(streamName(u || streamOf(e))) ? 'Vimeo doesn’t say when a stream started, so Recon can’t skip to a match.'
+  : /^YouTube/.test(streamName(u || streamOf(e))) ? 'Skipping to a match isn’t available for this stream yet.'
   : 'Recon can only skip to matches in YouTube streams.';
 const openOut = u => { if (u) window.open(u, '_blank', 'noopener') };
 // Recon's own match jumping, for YouTube streams. The server lists the stream's videos with the time each one actually went live
@@ -244,13 +253,38 @@ const openOut = u => { if (u) window.open(u, '_blank', 'noopener') };
 // the video. Nothing to calibrate per stream. Without that list (a Vimeo stream, or no YouTube key on the server) the stream still
 // plays here, from the live point, with a note that skipping to a match isn't available.
 const LEAD = 8; // start a few seconds early so the match's start is on screen
-const vodsOf = e => (e && Array.isArray(e.vods) && e.vods.length && webUrl(e.vodsrc) === streamOf(e)) ? e.vods : [];
-function vodIn(vods, ran) { // which video a match is in, and how far into it
+const vodsOf = e => (e && Array.isArray(e.vods) && e.vods.length && String(e.vodsrc || '').split(' ').map(webUrl).join(' ') === linkKey(e)) ? e.vods : [];
+// Which video a match is in, and how far into it: the videos that were live when it started (each v.k says which of the event's links it came
+// from). With several, such as one stream per field, the one that names the match's field ("Field 2" in its label or title) wins, else the latest to start.
+function vodIn(vods, ran, m, links) {
   const t = Date.parse(ran || ''); if (!t) return null;
-  let best = null; for (const v of vods || []) if (t >= v.s - 120e3 && t <= (v.e || Date.now()) && (!best || v.s > best.s)) best = v;
+  let c = (vods || []).filter(v => t >= v.s - 120e3 && t <= (v.e || Date.now()));
+  if (c.length > 1 && m && m.field) {
+    const f = String(m.field).trim(), n = (f.match(/(\d+)\s*$/) || [])[1], re = new RegExp(n ? '\\b(field|f)[\\s-]*0*' + n + '\\b' : '\\b' + f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i');
+    const named = c.filter(v => re.test((((links || [])[v.k || 0] || {}).l || '') + ' ' + (v.t || '')));
+    if (named.length) c = named;
+  }
+  let best = null; for (const v of c) if (!best || v.s > best.s) best = v;
   return best ? { v: best.v, at: Math.max(0, Math.round((t - best.s) / 1000) - LEAD) } : null;
 }
-const vodAt = (e, m) => m ? vodIn(vodsOf(e), m.ran) : null;
+const vodAt = (e, m) => m ? vodIn(vodsOf(e), m.ran, m, linksOf(e)) : null;
+// Everything the Livestream sheet can switch between: each YouTube video Recon knows the start of (named by the link's label, else Day 1, Day 2…),
+// then each link it can only play from the live point (Vimeo, Twitch, a channel).
+const dkey = t => new Date(t).toDateString();
+function streamsOf(e) {
+  const links = linksOf(e), vs = vodsOf(e), days = [...new Set(vs.map(v => dkey(v.s)))], out = [];
+  vs.forEach((v, i) => {
+    const l = (links[v.k || 0] || {}).l, d = days.indexOf(dkey(v.s)), twice = vs.filter(x => dkey(x.s) === dkey(v.s) && (x.k || 0) === (v.k || 0)).length > 1;
+    out.push({ v: v.v, live: !v.e, label: (l || (days.length > 1 ? 'Day ' + (d + 1) : 'Stream ' + (i + 1))) + (twice ? ' · ' + tOf(v.s) : ''),
+      sub: new Date(v.s).toLocaleDateString([], { weekday: 'short' }) + ' · ' + tOf(v.s),
+      full: new Date(v.s).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }) + ', ' + tOf(v.s) + (v.e ? ' to ' + tOf(v.e) : ', live now'), title: v.t || '' });
+  });
+  links.forEach((x, i) => {
+    if (vs.some(v => (v.k || 0) === i || (ytId(x.u) && v.v === ytId(x.u)))) return;
+    const em = embedOf(x.u, e.ytchsrc === x.u ? e.ytch : ''); if (em) out.push({ ...em, label: x.l || streamName(x.u), sub: streamName(x.u), title: '' });
+  });
+  return out;
+}
 // YouTube's own controls are switched off (controls=0, fs=0, disablekb=1): Recon draws its own (see vpMount). If YouTube's player script can't
 // load, the embed falls back to YouTube's controls (ctl = 1).
 const ytQ = ctl => 'enablejsapi=1&autoplay=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&controls=' + (ctl ? 1 : 0) + (ctl ? '' : '&disablekb=1&fs=0') + '&origin=' + encodeURIComponent(location.origin);
@@ -817,6 +851,7 @@ const empty = msg => `<p class="mut empty">${msg}</p>`;
 const IC_REFRESH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.2L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.5 4.2l1.5-1.7M20 20v-4.5h-4.5"/></svg>';
 const IC_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
 const IC_OUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
+const IC_X = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 // the event picker lives in the header so it is there on every tab; Update and Event page sit beside it
 function evBar() {
   if (!S.events.length) return '';
@@ -1195,7 +1230,7 @@ function watchPaint() {
   if (!e || !playable(e)) { mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2></div><button data-act="close">Close</button></div><div class="card"><p class="mut">This event’s stream can’t be played here any more.</p></div>`; return }
   let box = $('#wplay');
   if (!box) {
-    mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2><div class="mut">${esc(streamName(streamOf(e)))}</div></div><button data-act="close">Close</button></div><div class="wplay" id="wplay"></div><div id="wfind"></div><div id="wrest"></div>`;
+    mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2><div class="mut">${esc(streamName(streamOf(e)))}${linksOf(e).length > 1 ? ' · ' + linksOf(e).length + ' streams' : ''}</div></div><button data-act="close">Close</button></div><div class="wplay" id="wplay"></div><div id="wpickbox"></div><div id="wfind"></div><div id="wrest"></div>`;
     box = $('#wplay'); W.sync = true;
   }
   if ((W.v || W.src) && !box.querySelector('iframe')) vpMount(box, { v: W.v, at: W.at, src: W.src, title: 'Event livestream' });
@@ -1206,12 +1241,26 @@ function watchPaint() {
 }
 function wRest() {
   const rest = $('#wrest'), e = evObj(); if (!rest || !e) return;
+  const pk = $('#wpickbox'), p = wPickHTML(e); if (pk && pk.dataset.h !== p) { pk.innerHTML = p; pk.dataset.h = p }
   const h = vWatchRest(e); if (rest.dataset.h !== h) { rest.innerHTML = h; rest.dataset.h = h }
+}
+// More than one stream (a video for each day, or one per division or field): pick which one plays. Searching for a match picks the right one by itself.
+function wPickHTML(e) {
+  const its = streamsOf(e); if (its.length < 2) return '';
+  const cur = its.findIndex(i => i.v ? i.v === W.v : i.src === W.src), c = its[cur];
+  return `<div class="card wpick"><h2>Streams</h2><div class="wchips" role="group" aria-label="Choose a stream">${its.map((i, n) => `<button type="button" class="chip ${n === cur ? 'on' : ''}" data-act="wpick" data-i="${n}" aria-pressed="${n === cur}">${esc(i.label)}<small>${i.live ? 'Live now' : esc(i.sub)}</small></button>`).join('')}</div>${c && (c.full || c.title) ? `<p class="mut hint">${esc([c.title, c.full].filter(Boolean).join(' · '))}</p>` : ''}</div>`;
+}
+function wPickGo(n) {
+  const e = evObj(), it = e && streamsOf(e)[n], box = $('#wplay'); if (!it || !box) return;
+  W.id = ''; W.note = '';
+  if (it.v) { if (it.v === W.v && W.src === '') return; W.src = ''; if (box.querySelector('iframe')) wPlay(it.v, 0); else { W.v = it.v; W.at = 0; vpMount(box, { v: it.v, at: 0, title: 'Event livestream' }) } }
+  else { W.v = ''; W.at = 0; W.src = it.src; vpMount(box, { src: it.src, title: 'Event livestream' }) }
+  wRest();
 }
 function vWatchRest(e) {
   if (!vodsOf(e).length) { // nothing to skip to: the stream plays above, with the reason and a way out to the original
-    const u = streamOf(e);
-    return `<div class="card"><p class="mut">${esc(W.note || noJump(e))}</p></div><div class="foot"><button data-act="wext" data-u="${esc(u)}">Open on ${esc(streamName(u).split(' ')[0])}</button></div>`;
+    const u = (W.src && (linksOf(e).find(x => (embedOf(x.u, e.ytchsrc === x.u ? e.ytch : '') || {}).src === W.src) || {}).u) || streamOf(e); // the link that's playing
+    return `<div class="card"><p class="mut">${esc(W.note || noJump(e, u))}</p></div><div class="foot"><button data-act="wext" data-u="${esc(u)}">Open on ${esc(streamName(u).split(' ')[0])}</button></div>`;
   }
   const all = matches(), byTeam = W.mode !== 'match', q = (byTeam ? W.qt : W.qm).toUpperCase().replace(/[\s#]/g, '');
   const lab = m => m.label.toUpperCase().replace(/[\s#]/g, '');
@@ -1243,6 +1292,10 @@ const tsCard = () => !JUMPER_ON ? '' : `<div class="card"><h2>Team streams</h2><
 // VEX Events names repeat the program and game ("… | VEX V5 Robotics Competition™ (HS): Override™ Tournament @ Venue"): keep the part people say
 const tsName = n => String(n || '').replace(/VEX V5 Robotics Competition(™)?( -)?\s*(\((HS|MS|Blended|High School|Middle School)\))?:?/gi, ' ').replace(/[\w-]+™\s*(Tournament)?/g, ' ').replace(/\s*[|:]\s*(?=[|@(]|$)/g, ' ').replace(/^\s*[|:-]\s*|\s*[|:-]\s*$/g, '').replace(/\s{2,}/g, ' ').trim() || String(n || '');
 const tsKind = u => /^(YouTube|Vimeo)/.test(streamName(u)) ? streamName(u).split(' ')[0] : u ? 'other' : '';
+// An event with several streams: YouTube if any is (Recon can look through those), else Vimeo, else the first one's kind
+const tsLinks = e => e.links && e.links.length ? e.links : e.link ? [{ u: e.link }] : [];
+const tsKindOf = e => { const k = tsLinks(e).map(x => tsKind(x.u)); return k.includes('YouTube') ? 'YouTube' : k.includes('Vimeo') ? 'Vimeo' : k[0] || '' };
+const tsEmbed = (e, ch, chl) => { for (const x of tsLinks(e)) { const m = embedOf(x.u, x.u === chl ? ch : ''); if (m) return m } return null }; // chl: the link the channel id is for
 const tsStarted = e => Date.parse(String(e.start || '').slice(0, 10) + 'T00:00:00') <= Date.now() + 12 * 3600e3;
 function tsOpen(num) {
   mTeam = ':streams'; render();
@@ -1265,7 +1318,7 @@ async function tsFind(num, force) {
   try {
     const d = await tsCall(run, { team: num, force: !!force }); if (!d) return;
     TS.info = d.team; TS.evs = d.events || []; TS.yt = d.yt !== false;
-    const todo = TS.evs.filter(e => tsStarted(e) && /^(YouTube|Vimeo)$/.test(tsKind(e.link)));
+    const todo = TS.evs.filter(e => tsStarted(e) && /^(YouTube|Vimeo)$/.test(tsKindOf(e)));
     for (const e of todo) TS.got[e.sku] = { wait: true };
     for (let k = 0; k < todo.length; k++) {
       const e = todo[k]; TS.msg = `Looking through ${todo.length === 1 ? 'the event' : 'event ' + (k + 1) + ' of ' + todo.length}…`; tsDraw();
@@ -1278,11 +1331,11 @@ async function tsFind(num, force) {
 }
 function tsGo(sku, mid) {
   const e = TS.evs.find(x => x.sku === sku), g = TS.got[sku], m = g && g.matches && g.matches.find(x => String(x.mid) === String(mid)); if (!e || !m) return;
-  const j = vodIn(g.vods, m.ran);
+  const j = vodIn(g.vods, m.ran, m, g.links);
   TS.on = sku + ':' + mid;
   if (j) { TS.v = j.v; TS.at = j.at; TS.src = ''; TS.note = ''; const f = document.querySelector('#tsplay iframe'); if (f) ytSeek(f, j.v, j.at) }
   else { // no way to skip to the match: play the event's stream from the live point, with a note
-    const em = embedOf(e.link, g.ch); if (!em) { openOut(e.link); return }
+    const em = tsEmbed(e, g.ch, g.chl); if (!em) { openOut(e.link); return }
     TS.v = em.v || ''; TS.at = 0; TS.src = em.src || ''; TS.note = `${m.label} started${tOf(m.ran) ? ' at ' + tOf(m.ran) : ''}. Recon can’t skip to it in this stream, so it plays from the live point instead.`;
     const box = $('#tsplay'); if (box && box.querySelector('iframe')) vpMount(box, { v: TS.v, at: 0, src: TS.src, title: 'Team livestream' })
   }
@@ -1309,7 +1362,7 @@ function vTsRest() {
   const tl = (arr, col) => `<span class="wt ${col}">${arr.map(t => t === tm ? `<b>${esc(t)}</b>` : esc(t)).join(' ')}</span>`;
   const when = e => ebDates(e.start, e.end);
   const evCard = e => {
-    const g = TS.got[e.sku], kind = tsKind(e.link), src = esc(streamName(e.link)) + (e.own ? ' · added by your team' : ''), id = 'd-ts-' + e.sku;
+    const g = TS.got[e.sku], kind = tsKindOf(e), src = esc(streamName(e.link)) + (tsLinks(e).length > 1 ? ' +' + (tsLinks(e).length - 1) + ' more' : '') + (e.own ? ' · added by your team' : ''), id = 'd-ts-' + e.sku;
     const page = `<button class="pb" data-act="tsout" data-u="${esc(e.link)}">${IC_PLAY}Open stream</button>`;
     let body = '', sub = '', open = false;
     if (!tsStarted(e)) { sub = 'Coming up'; body = `<p class="mut">Starts ${esc(when(e))}. Its matches show up here once they’ve been played.</p><div class="foot">${page}</div>` }
@@ -1317,8 +1370,8 @@ function vTsRest() {
     else if (!g || g.wait) { sub = 'Looking…'; body = '<p class="mut">Finding the matches…</p>' }
     else if (g.err) { sub = 'Couldn’t load'; body = `<p class="err">${esc(g.err)}</p><div class="foot">${page}</div>` }
     else {
-      const ms = g.matches || [], played = ms.filter(m => m.ran || m.rs != null), rows = played.map(m => [m, vodIn(g.vods, m.ran)]);
-      const ours = rows.filter(x => x[1]).length, plain = !!embedOf(e.link, g.ch) && !ours, anyPlay = !!embedOf(e.link, g.ch); // plain: it plays here but Recon can't skip to the matches
+      const ms = g.matches || [], played = ms.filter(m => m.ran || m.rs != null), rows = played.map(m => [m, vodIn(g.vods, m.ran, m, g.links)]);
+      const ours = rows.filter(x => x[1]).length, plain = !!tsEmbed(e, g.ch, g.chl) && !ours, anyPlay = !!tsEmbed(e, g.ch, g.chl); // plain: it plays here but Recon can't skip to the matches
       const left = ms.length - played.length;
       sub = played.length ? played.length + (played.length === 1 ? ' match' : ' matches') : 'No matches';
       open = played.length > 0;
@@ -1337,7 +1390,7 @@ function vTsRest() {
   const noneCard = none.length ? `<details class="card fold" id="d-ts-none" ${det('d-ts-none', !withStream.length)}><summary><h2>No stream found</h2><span class="mut fsub">${none.length} ${none.length === 1 ? 'event' : 'events'}</span></summary>
     <p class="mut">VEX Events doesn’t list a stream for ${none.length === 1 ? 'this event' : 'these events'}. VEX Match Jumper (an outside site by RoboSTEM) keeps its own list of some events’ streams, so it may have one.</p>
     <div class="list">${none.map(e => `<div class="trow tsnone"><div class="grow"><div title="${esc(e.name)}">${esc(tsName(e.name))}</div><div class="mut">${esc(when(e))}</div></div><button data-act="tsout" data-u="${esc(jumperLink(e.sku, tm))}" aria-label="Try ${esc(e.name)} on VEX Match Jumper, an outside site">Jumper ↗</button></div>`).join('')}</div></details>` : '';
-  const ytNote = !TS.yt && withStream.some(e => tsKind(e.link) === 'YouTube') ? '<p class="mut hint">Skipping to a match in a YouTube stream isn’t set up on this Recon server yet, so matches play from the live point.</p>' : '';
+  const ytNote = !TS.yt && withStream.some(e => tsKindOf(e) === 'YouTube') ? '<p class="mut hint">Skipping to a match in a YouTube stream isn’t set up on this Recon server yet, so matches play from the live point.</p>' : '';
   const playNote = TS.note && TS.on ? `<p class="mut hint tsmsg" role="status">${esc(TS.note)}</p>` : '';
   return head + st + playNote + ytNote + withStream.map(evCard).join('') + noneCard + `<p class="mut hint">Streams come from the VEX Events Webcasts page. Recon works out where each match is from when it started on VEX Events and when the stream went live.</p>`;
 }
@@ -1371,15 +1424,32 @@ function vMore() {
   <div class="foot"><button class="d" data-act="delev">Delete this event and all its notes</button></div>`;
 }
 
+// More → Livestream. The team can add several streams (a link each, with an optional label such as "Day 2"); they replace the ones VEX Events lists.
+const srow = (x, n) => `<div class="strow"><input class="slink" type="url" inputmode="url" value="${esc(x.u)}" placeholder="YouTube, Twitch or other stream link" aria-label="Stream link ${n}" autocomplete="off" spellcheck="false"><input class="slab" value="${esc(x.l)}" maxlength="30" placeholder="Label, e.g. Day 2" aria-label="Label for stream ${n}" autocomplete="off"><button type="button" class="ib sdel" data-act="streamdel" aria-label="Remove stream ${n}">${IC_X}</button></div>`;
 function streamFold(e, sku) {
   if (!JUMPER_ON) return '';
-  const listed = webUrl(e.webcast), mine = webUrl(e.stream);
-  const said = listed ? `<p class="mut">VEX Events lists this stream: <a href="${esc(listed)}" target="_blank" rel="noopener">${esc(streamName(listed))}</a>. Paste another link below to show that one instead.</p>`
+  const listed = listedOf(e), mine = ownOf(e), now = linksOf(e);
+  const said = listed.length ? `<p class="mut">VEX Events lists ${listed.length === 1 ? 'this stream' : listed.length + ' streams for this event'}: ${listed.map(x => `<a href="${esc(x.u)}" target="_blank" rel="noopener">${esc(streamName(x.u))}</a>`).join(', ')}. ${mine.length ? '' : 'Add your own links below to show those instead.'}</p>`
     : sku ? '<p class="mut">VEX Events doesn’t list a stream for this event yet (Recon checks every 15 minutes). If you know where it’s streamed, paste the link and everyone on the team, and spectators, get a Watch livestream button on the Event home.</p>'
     : '<p class="mut">Paste the link to the event’s stream and everyone on the team, and spectators, get a Watch livestream button on the Event home.</p>';
-  return `<details class="card fold" id="d-stream" ${det('d-stream', false)}><summary><h2>Livestream</h2>${streamOf(e) ? `<span class="mut fsub">${esc(streamName(streamOf(e)))}</span>` : ''}</summary>${said}
-  <input id="evstream" type="url" inputmode="url" value="${esc(e.stream || '')}" placeholder="${listed ? 'Another stream link (optional)' : 'YouTube, Twitch or other stream link'}" aria-label="Livestream link" autocomplete="off" spellcheck="false">
-  <p class="mut hint" id="streammsg" role="status">${mine && listed ? 'Showing your link instead of the VEX Events one. Clear the box to go back.' : ''}</p></details>`;
+  const rows = (mine.length ? mine : [{ u: '', l: '' }]);
+  return `<details class="card fold" id="d-stream" ${det('d-stream', false)}><summary><h2>Livestream</h2>${now.length ? `<span class="mut fsub">${esc(streamName(now[0].u))}${now.length > 1 ? ' +' + (now.length - 1) : ''}</span>` : ''}</summary>${said}
+  <p class="mut hint">Some events stream a different video each day, or one per field. Add a link for each and label them if you like. Recon picks the right one for each match by when it was played.</p>
+  <div id="srows">${rows.map((x, i) => srow(x, i + 1)).join('')}</div>
+  <div class="foot">${!mine.length && listed.length ? '<button type="button" data-act="streamcopy">Start from the VEX Events links</button>' : ''}<button type="button" data-act="streamadd" ${rows.length >= MAXL ? 'disabled' : ''}>Add another stream</button></div>
+  <p class="mut hint" id="streammsg" role="status">${mine.length && listed.length ? 'Showing your links instead of the VEX Events ones. Remove them all to go back.' : ''}</p></details>`;
+}
+// Read the rows in the box back into the event: blank rows are ignored, links that aren't web addresses are flagged and left out.
+let streamT;
+function streamSave(now) {
+  clearTimeout(streamT);
+  const go = () => {
+    const id = ev, msg = $('#streammsg'), rows = [...document.querySelectorAll('#srows .strow')]; let bad = 0;
+    const list = cleanLinks(rows.map(r => { const u = r.querySelector('.slink').value.trim(), ok = !u || webUrl(u); if (!ok) bad++; r.querySelector('.slink').setAttribute('aria-invalid', !ok); return { u, l: r.querySelector('.slab').value } }));
+    upd('events', id, { streams: list, stream: list.length ? list[0].u : '' });
+    if (msg) msg.textContent = bad ? 'That doesn’t look like a link. It should start with https://' : list.length ? 'Saved. The Watch livestream button on the Event home ' + (list.length > 1 ? 'uses these ' + list.length + ' streams.' : 'uses this link.') : 'Cleared.';
+  };
+  if (now) go(); else streamT = setTimeout(go, 600);
 }
 
 // Teams: search + one row per team with the numbers people ask about most (rank, skills, OPR).
@@ -2280,6 +2350,10 @@ document.addEventListener('click', e => {
   }
   else if (a === 'watch' && JUMPER_ON) wOpen(evObj());
   else if (a === 'jump' && JUMPER_ON) { const m = S.matches.find(x => x.id === b.dataset.id); if (m) { if (vodAt(evObj(), m)) watchMatch(m, true); else wOpen(evObj(), m) } }
+  else if (a === 'wpick') wPickGo(+b.dataset.i)
+  else if (a === 'streamadd') { const box = $('#srows'); if (box && box.children.length < MAXL) { box.insertAdjacentHTML('beforeend', srow({ u: '', l: '' }, box.children.length + 1)); box.lastElementChild.querySelector('.slink').focus(); if (box.children.length >= MAXL) b.disabled = true } }
+  else if (a === 'streamdel') { const r = b.closest('.strow'); if (r.parentNode.children.length > 1) r.remove(); else r.querySelectorAll('input').forEach(i => { i.value = '' }); streamSave(true) }
+  else if (a === 'streamcopy') { const l = listedOf(evObj()); upd('events', ev, { streams: l, stream: l.length ? l[0].u : '' }) }
   else if (a === 'wgo') { const m = S.matches.find(x => x.id === b.dataset.id); if (m) { if (document.activeElement && document.activeElement.id === 'wq') document.activeElement.blur(); watchMatch(m, false) } }
   else if (a === 'wfmode') { W.mode = b.dataset.v; W.sync = true; watchPaint() }
   else if (a === 'wyt') openOut(ytWatch(W.v, W.at));
@@ -2346,11 +2420,7 @@ document.addEventListener('input', e => {
   else if (t.id === 'tsearch') { tq = t.value; filt(tq) }
   else if (t.id === 'wq') { if (W.mode === 'match') W.qm = t.value; else W.qt = t.value; wRest() }
   else if (t.id === 'ebq') { EB.q = t.value; clearTimeout(ebT); ebT = setTimeout(ebLoad, 350) }
-  else if (t.id === 'evstream') {
-    const id = ev, val = t.value.trim(), ok = !val || webUrl(val), msg = $('#streammsg');
-    if (msg) msg.textContent = ok ? '' : 'That doesn’t look like a link. It should start with https://';
-    clearTimeout(linkT); if (ok) linkT = setTimeout(() => { upd('events', id, { stream: val ? webUrl(val) : '' }); if (msg) msg.textContent = val ? 'Saved. The Watch livestream button on the Event home uses this link.' : 'Cleared.' }, 600)
-  }
+  else if (t.classList.contains('slink') || t.classList.contains('slab')) streamSave()
   else if (t.id === 'evlink') { const id = ev, val = t.value.trim(); clearTimeout(linkT); linkT = setTimeout(() => upd('events', id, { link: val }), 600) }
 });
 document.addEventListener('change', e => {
