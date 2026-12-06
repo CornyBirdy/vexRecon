@@ -31,6 +31,10 @@ const tName = n => { const t = teams().find(t => t.number === n); return t ? t.n
 const side = (m, n) => { const us = m.red.includes(US) ? 'red' : m.blue.includes(US) ? 'blue' : null; if (!us) return ''; if (!n) return us; const mine = m[us]; return mine.includes(n) ? 'ally' : (m.red.includes(n) || m.blue.includes(n)) ? 'opp' : '' };
 const cls = (m, n) => { if (n === US) return ''; const s = side(m, n); return s === 'ally' ? 'gn' : s === 'opp' ? 'rd' : '' };
 const scored = m => m.rs != null && (m.rs || m.bs);
+// Clock format, kept per device ('' = the device's own, '12' = 6:34 pm, '24' = 18:34). Every time on screen goes through fmtT / fmtDT.
+const HOUR_OPT = () => { const h = ls('hr'); return h === '12' ? { hour12: true } : h === '24' ? { hourCycle: 'h23' } : {} };
+const fmtT = d => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', ...HOUR_OPT() });
+const fmtDT = d => d.toLocaleDateString([], { dateStyle: 'short' }) + ', ' + fmtT(d);
 // When and where a match is played: "Sat 9:30 am · Field 2". VEX Events gives the time as a real moment (with a UTC offset that is
 // often not the venue's own, e.g. -05:00 for an Adelaide event), so it is converted to this device's own time zone, like every other
 // time in the app. Never read the clock digits straight off the string: they can be hours out.
@@ -38,7 +42,7 @@ function whenOf(m) {
   const t = String(m.sched || m.ran || ''), d = t ? new Date(t) : null, e = evObj();
   let at = '';
   if (d && !isNaN(d)) {
-    at = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    at = fmtT(d);
     if (e && e.end && String(e.end).slice(0, 10) !== String(e.start || '').slice(0, 10)) at = d.toLocaleDateString([], { weekday: 'short' }) + ' ' + at; // a multi-day event: say which day
   }
   const f = String(m.field || '').trim();
@@ -47,7 +51,7 @@ function whenOf(m) {
 // Target time, and when the match really started if VEX Events says (matches run late). Green = on time, amber a few minutes late, red well late.
 const lateMin = m => { const a = new Date(m.sched), b = new Date(m.ran); return m.sched && m.ran && !isNaN(a) && !isNaN(b) ? Math.round((b - a) / 60000) : null };
 const lateCls = n => n == null ? '' : n <= 2 ? 'ok' : n < 10 ? 'late' : 'vlate';
-const tOf = t => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) };
+const tOf = t => { const d = new Date(t); return isNaN(d) ? '' : fmtT(d) };
 // How far behind the schedule the event is running: the delay of the latest match that has started.
 const behindMin = () => { const st = matches().filter(m => m.ran && m.sched).sort((a, b) => (b.order || 0) - (a.order || 0))[0]; const n = st ? lateMin(st) : null; return n != null && n >= 3 ? n : 0 };
 const IC_CLOCK = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>';
@@ -413,7 +417,7 @@ function schedule() { clearInterval(pollT); clearInterval(impT); if (signedIn())
 function setStatus() {
   const el = $('#sync'); if (!el) return;
   const n = outbox.length, unsaved = n + ' unsaved';
-  el.innerHTML = !signedIn() ? '' : !online ? (n ? 'Offline · ' + unsaved : 'Offline') : n ? 'Saving…' : lastSync ? '<span class="sl">Synced </span>' + new Date(lastSync).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '…';
+  el.innerHTML = !signedIn() ? '' : !online ? (n ? 'Offline · ' + unsaved : 'Offline') : n ? 'Saving…' : lastSync ? '<span class="sl">Synced </span>' + fmtT(new Date(lastSync)) : '…';
   el.className = !online ? 'off' : n ? 'busy' : '';
   el.title = !online ? 'No connection. Your changes are kept on this device and sent when you’re back online.' : '';
 }
@@ -847,7 +851,7 @@ function noteBox(kind, ref, sec, ph) {
   return `<div class="composer ${v.trim() ? 'has' : ''}"><textarea id="${id}" rows="1" data-draft="${esc(k)}" placeholder="${esc(ph || 'Write a note…')}">${esc(v)}</textarea><button data-act="addnote" data-kind="${kind}" data-ref="${esc(ref || '')}" data-sec="${sec || ''}" data-in="${id}">Add note</button></div>` +
     notes(kind, ref || '', sec || '').map(noteRow).join('');
 }
-const when = ts => new Date(ts).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
+const when = ts => fmtDT(new Date(ts));
 const noteRow = n => `<div class="note ${fresh(n)}"><div class="ntext">${esc(n.text)}</div><small>${esc(n.by || '?')} · ${when(n.ts)}<button class="d" data-act="delnote" data-id="${n.id}">Delete</button></small></div>`;
 const nameChips = () => NAMES.map(n => `<button class="chip ${name === n ? 'on' : ''}" data-act="setname" data-v="${esc(n)}" aria-pressed="${name === n}">${esc(n)}</button>`).join('');
 const empty = msg => `<p class="mut empty">${msg}</p>`;
@@ -869,6 +873,7 @@ const standalone = () => matchMedia('(display-mode: standalone)').matches || nav
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; if (signedIn()) render() });
 window.addEventListener('appinstalled', () => { installEvt = null; toast('Recon is installed'); if (signedIn()) render() });
+const timeCard = () => `<div class="card"><h2>Time format</h2><p class="mut meta">How clock times show on this device: ${fmtT(new Date(2026, 0, 1, 18, 34))}.</p>${segBar([['', 'Device'], ['12', '12-hour'], ['24', '24-hour']], ls('hr'), 'hrfmt')}</div>`;
 const installRow = () => standalone() ? '' : installEvt ? `<h3>App</h3><button data-act="install">Install Recon on this device</button>`
   : isIOS ? `<h3>App</h3><p class="mut">To install: tap Share, then <b>Add to Home Screen</b>.</p>` : '';
 // The recovery key: kept by the coach, used from the sign-in screen when nobody has the team code. Shown once when made.
@@ -1018,7 +1023,7 @@ const AGENDA_ON = false;
 let agEdit = false;
 const dayKey = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 const agDate = (d, t) => { const [y, m, dd] = d.split('-').map(Number), [h, mi] = String(t || '0:0').split(':').map(Number); return new Date(y, m - 1, dd, h || 0, mi || 0) };
-const agTime = (d, t) => agDate(d, t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const agTime = (d, t) => fmtT(agDate(d, t));
 function agDayName(d, today) {
   const diff = Math.round((agDate(d, '12:00') - agDate(today, '12:00')) / 864e5);
   return diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff === -1 ? 'Yesterday' : agDate(d, '12:00').toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' });
@@ -1417,12 +1422,13 @@ const vWatch = () => `<div class="card"><h2>Spectator mode</h2><p class="mut met
   <p class="mut fine quiet"><button class="link" data-act="about">About Recon</button> · <button class="link" data-act="changes">What’s new</button></p>`;
 function vMore() {
   const e = evObj(), sku = skuOf(e);
-  if (spec) return vWatch() + tsCard();
+  if (spec) return vWatch() + timeCard() + tsCard();
   return `<div class="card"><h2>Event notes</h2>${noteBox('event', '', '', 'Anything about this event…')}</div>
   <details class="card" id="d-more" ${det('d-more', false)}><summary><h2>Add another event</h2></summary><h3>Find an event</h3>${ebHTML()}<h3>Or paste an event code or link</h3>${importForm('')}<h3>Or create one by hand</h3>${manualForm()}</details>
   ${streamFold(e, sku)}
   ${tsCard()}
   ${sku ? '' : `<details class="card" id="d-link" ${det('d-link', false)}><summary><h2>Event link</h2></summary><input id="evlink" value="${esc(e.link || '')}" placeholder="Paste the VEX event link here" aria-label="Event link"></details>`}
+  ${timeCard()}
   ${settingsCard()}
   <p class="mut fine quiet"><button class="link" data-act="about">About Recon</button> · <button class="link" data-act="changes">What’s new</button></p>
   <div class="foot"><button class="d" data-act="delev">Delete this event and all its notes</button></div>`;
@@ -1535,7 +1541,7 @@ function vSkills() {
   </tbody></table></div>
   ${scp === 'event' && rows.some(r => has(r.da) || has(r.pa)) ? `<p class="mut">Runs so far: <b>${rows.reduce((n, r) => n + (r.da || 0), 0)}</b> driver, <b>${rows.reduce((n, r) => n + (r.pa || 0), 0)}</b> autonomous, as VEX Events counts them.</p>` : ''}
   <p class="mut">Ranked by ${sortName} score ${scopeName}, among the teams at this event. ${scp === 'season' ? 'Avg = average combined score across the events they’ve done skills at. ' : ''}Tap a team for its full season.</p>
-  <div class="foot"><span class="stmsg mut">${statsBusy ? 'Loading season stats…' : ((t) => t ? 'Updated ' + new Date(t).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : 'Partly loaded')(scp === 'event' && off && off.sk ? off.t : d.t)}</span><span class="grow"></span>${refresh}</div></div>`;
+  <div class="foot"><span class="stmsg mut">${statsBusy ? 'Loading season stats…' : ((t) => t ? 'Updated ' + fmtDT(new Date(t)) : 'Partly loaded')(scp === 'event' && off && off.sk ? off.t : d.t)}</span><span class="grow"></span>${refresh}</div></div>`;
 }
 // ---------- event browser: find an event on VEX Events instead of typing its code ----------
 // Results come from the server (/api/events). Typing filters them there (after a short pause); the list is painted
@@ -2367,6 +2373,7 @@ document.addEventListener('click', e => {
   else if (a === 'tsgo') tsGo(b.dataset.sku, b.dataset.mid);
   else if (a === 'tsout' || a === 'wext') openOut(b.dataset.u);
   else if (a === 'gomatch') { const id = b.dataset.id; tab = 'matches'; ls('tab', tab); mf = 'ours'; ls('mf', mf); open[id] = true; justOpened = id; navAnim = 'fwd'; render(); const c = document.querySelector(`#app .mhead[data-id="${id}"]`); if (c) setTimeout(() => { c.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'start' }); flash(c.closest('.card')) }, 120) }
+  else if (a === 'hrfmt') { ls('hr', b.dataset.v); render(); setStatus() }
   else if (a === 'tview') { tv = b.dataset.v; ls('tv', tv); navAnim = 'seg'; render() }
   else if (a === 'bkopen') { mfPrev = mf === 'bracket' ? 'ours' : mf; mf = 'bracket'; ls('mf', mf); navAnim = 'fwd'; render() }
   else if (a === 'bkback') { mf = mfPrev || 'ours'; ls('mf', mf); navAnim = 'back'; render() }
