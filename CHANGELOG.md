@@ -10,6 +10,7 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 - Skills: Season best / This event is back as a switch under the description. The corner button now only sorts.
 
 ### Added
+- **12-hour or 24-hour clock.** Event → More has a Time format card (Device, 12-hour, 24-hour). It changes every clock time in Recon on that device (match times, the Synced time, stream times, notes) and is kept per device.
 - **Events with more than one stream.** Some multi-day events stream a different video each day, or one per division or field. Recon now keeps every link VEX Events lists for an event, and reads the videos behind all of them.
 - **Pick a stream in Watch livestream.** When an event has more than one stream, a Streams card shows each one (Day 1, Day 2…, or the label your team gave it) with when it started. Searching for a match, and each match's Watch button, pick the right day's video on their own by when the match was played. If streams overlap (one per field), the one whose label or title names the match's field wins.
 - **Add more than one stream link** in More → Livestream, each with an optional label like "Day 2". Your links replace the ones VEX Events lists; there's a button to start from the VEX Events links and add to them. One link works as before.
