@@ -344,7 +344,9 @@ button.mvid{min-height:30px;padding:0 var(--s-3);font-size:13px;display:inline-f
 body.vpfs #modal{overflow:hidden}
 body.vpfs #modal,body.vpfs #modal>div{transform:none!important;animation:none!important;filter:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important} /* these would trap the fixed player inside the sheet */
 .vp button,.vp button:hover,.vp button:active{background:transparent!important;background-image:none!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;filter:none!important;transform:none} /* the app's glass buttons (hover stays stuck after a tap) would paint over the video */
-.vp .vptap{position:absolute;inset:0;z-index:1;width:100%;height:100%;min-height:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
+.vp .vptap{position:absolute;inset:0;z-index:1;width:100%;height:100%;min-height:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.vpfx{position:absolute;z-index:2;top:50%;margin-top:-18px;height:36px;padding:0 14px;display:none;align-items:center;border-radius:var(--r-pill);background:var(--video-bar);color:var(--video-ink);font:600 15px var(--font);font-variant-numeric:tabular-nums;pointer-events:none}
+.vpfx.on{display:inline-flex;animation:pop var(--dur-2) var(--ease)}.vpfx.l{left:12%}.vpfx.r{right:12%}.vpfx.c{left:0;right:0;top:12px;margin:0 auto;width:fit-content}
 .vp :focus-visible{outline:2px solid var(--video-ink);outline-offset:-3px}
 .vp .vperr{position:absolute;inset:0;z-index:3;display:flex;align-items:center;justify-content:center;padding:var(--s-4);text-align:center;font-size:14px;line-height:1.4;background:var(--video-bg)}
 .vpbar{position:absolute;left:0;right:0;bottom:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;padding:0 6px 4px;background:var(--video-bar);transition:opacity var(--dur-2) var(--ease)}

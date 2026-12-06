@@ -6,6 +6,9 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+### Added
+- **Livestream gestures.** In the player, double-tap to skip 5 seconds forward (double-tap the left third to go back 5; keep tapping to keep skipping), and press and hold to play at 2x until you let go. A small pill shows what happened. Single tap still shows or hides the controls. Vimeo and Twitch streams keep their own controls.
+
 ## [1.10.0] - 2026-12-06: Custom player controls, multiple streams per event, 12-hour clock
 
 ### Fixed
