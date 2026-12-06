@@ -31,6 +31,11 @@ const tName = n => { const t = teams().find(t => t.number === n); return t ? t.n
 const side = (m, n) => { const us = m.red.includes(US) ? 'red' : m.blue.includes(US) ? 'blue' : null; if (!us) return ''; if (!n) return us; const mine = m[us]; return mine.includes(n) ? 'ally' : (m.red.includes(n) || m.blue.includes(n)) ? 'opp' : '' };
 const cls = (m, n) => { if (n === US) return ''; const s = side(m, n); return s === 'ally' ? 'gn' : s === 'opp' ? 'rd' : '' };
 const scored = m => m.rs != null && (m.rs || m.bs);
+// Disqualified teams in a match (worked out from the official records, see stats()), and who really won it: a DQ makes that team's alliance lose.
+const dqOf = m => (isQual(m) && scored(m) && stats().dq.get(m.id)) || [];
+const winnerOf = m => { if (!scored(m)) return ''; const d = dqOf(m); if (d.length) return m.red.includes(d[0]) ? 'blue' : 'red'; return m.rs === m.bs ? '' : m.rs > m.bs ? 'red' : 'blue' };
+// 'w' / 'l' / 't' for one team in a scored match
+const resFor = (m, n) => { const w = winnerOf(m), me = m.red.includes(n) ? 'red' : 'blue'; if (dqOf(m).includes(n)) return 'l'; return !w ? 't' : w === me ? 'w' : 'l' };
 // Clock format, kept per device ('' = the device's own, '12' = 6:34 pm, '24' = 18:34). Every time on screen goes through fmtT / fmtDT.
 const HOUR_OPT = () => { const h = ls('hr'); return h === '12' ? { hour12: true } : h === '24' ? { hourCycle: 'h23' } : {} };
 const fmtT = d => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', ...HOUR_OPT() });
@@ -106,12 +111,27 @@ function stats() {
     const opr = solve(reg(), bo), dpr = solve(reg(), bd);
     nums.forEach((t, i) => { const r = by.get(t); r.opr = opr[i]; r.dpr = dpr[i]; r.ccwm = opr[i] - dpr[i]; r.wp = 2 * r.w + r.t; r.avg = r.played ? r.sum / r.played : null });
   }
+  // VEX Events' match data has no disqualification flag, but the official W-L-T does count it. So where a team's official record
+  // has fewer wins than the scores give it, and the match that explains it is clear, that match is a DQ: the DQ'd team takes the loss
+  // and the other alliance the win, whatever the scores say (for example 108–107 with the 108 side disqualified).
+  const dq = new Map();
+  if (offList.length) {
+    const ex = new Map(offList.map(o => { const d = by.get(o.team); return [o.team, d ? { win: d.w - o.w, loss: d.l - o.l } : { win: 0, loss: 0 }] }));
+    const cand = new Map();
+    for (const m of qs) {
+      if (m.rs === m.bs) continue;
+      const [W, L] = m.rs > m.bs ? [m.red, m.blue] : [m.blue, m.red];
+      if (!L.every(t => (ex.get(t) || {}).loss > 0)) continue;
+      for (const t of W) if ((ex.get(t) || {}).win > 0) (cand.get(t) || cand.set(t, []).get(t)).push(m);
+    }
+    for (const [t, list] of cand) if (list.length === 1 && ex.get(t).win === 1) dq.set(list[0].id, [...(dq.get(list[0].id) || []), t]);
+  }
   // rank: official from VEX Events if we have it, otherwise calculated (win points, then OPR)
   const official = offList.length > 0;
   if (official) for (const o of offList) by.set(o.team, { ...(by.get(o.team) || { opr: null, dpr: null, ccwm: null, played: o.w + o.l + o.t }), rank: o.rank, w: o.w, l: o.l, t: o.t, wp: o.wp, ap: o.ap, sp: o.sp, avg: o.avg, high: o.high, div: o.div });
   else[...by.entries()].sort((a, b) => b[1].wp - a[1].wp || b[1].opr - a[1].opr).forEach(([, r], i) => { r.rank = i + 1 });
   const divs = new Set(offList.map(o => o.div));
-  return (statsMemo = { key, val: { by, official, multiDiv: divs.size > 1, n: qs.length } }).val;
+  return (statsMemo = { key, val: { by, official, dq, multiDiv: divs.size > 1, n: qs.length } }).val;
 }
 const f1 = v => v == null || isNaN(v) ? '–' : v.toFixed(1);
 const sgn = v => v == null || isNaN(v) ? '–' : (v > 0 ? '+' : '') + v.toFixed(1);
@@ -1019,8 +1039,8 @@ function rankStat(st, me, ts) {
 }
 function recStat(ours) {
   const done = ours.filter(scored), sc = m => { const s = side(m); return s === 'red' ? [m.rs, m.bs] : [m.bs, m.rs] };
-  const w = done.filter(m => { const [a, b] = sc(m); return a > b }).length;
-  const cols = done.slice(-12).map(m => { const [a, b] = sc(m); return { a, cls: a > b ? 'w' : a < b ? 'l' : 't' } }), max = Math.max(...cols.map(c => c.a), 1);
+  const w = done.filter(m => resFor(m, US) === 'w').length;
+  const cols = done.slice(-12).map(m => { const [a] = sc(m); return { a, cls: resFor(m, US) } }), max = Math.max(...cols.map(c => c.a), 1);
   return stat({ icon: IC_REC, label: spec ? US + ' matches' : 'Our matches', attrs: 'data-act="tab" data-v="matches"',
     big: done.length ? `<span data-count="${w}" data-ck="w">${w}</span>` : '–', den: done.length || '',
     chip: done.length ? delta(Math.round(w / done.length * 100) + '% won', w * 2 >= done.length) : '', cap: done.length ? 'matches won so far' : (spec ? 'Matches show up' : 'Your matches show up') + ' once scoring starts',
@@ -1774,14 +1794,14 @@ function ebKick() { const el = $('#eb'); if (el && !el.closest('details:not([ope
 function filt(q) { q = q.toLowerCase(); document.querySelectorAll('#tl2 .trow').forEach(c => c.style.display = c.dataset.q.includes(q) ? '' : 'none') }
 
 // One alliance box: its label, its score (once the match is scored) and the teams. The winning alliance glows; a tie or an unscored match doesn't.
-const winner = m => scored(m) && m.rs !== m.bs ? (m.rs > m.bs ? 'red' : 'blue') : '';
+const winner = winnerOf;
 function sideBox(m, c, label, arr, col, mine) {
   const sc = scored(m), won = winner(m) === col, score = col === 'red' ? m.rs : m.bs;
   return `<div class="side ${c} ${mine ? 'mine' : ''} ${won ? 'win' : ''}"><div class="shead"><span>${label}</span>${sc ? `<b class="ascore">${score}${won ? '<i class="sr"> (won)</i>' : ''}</b>` : ''}</div>${chips(m, arr)}</div>`;
 }
 let mnames = ls('mnames') === '1'; // show each team's name under its number on match cards
 document.body.classList.toggle('mnames', mnames); // the names are always in the card; this class opens them (animated, growing downward)
-const chips = (m, arr) => arr.map(n => `<button class="chip mc ${n === US ? 'me' : ''}" data-act="team" data-t="${n}">${n}<span class="nmw"><small>${esc(tName(n)) || '&nbsp;'}</small></span></button>`).join('');
+const chips = (m, arr) => arr.map(n => `<button class="chip mc ${n === US ? 'me' : ''}" data-act="team" data-t="${n}">${n}${dqOf(m).includes(n) ? '<i class="dqt">DQ</i>' : ''}<span class="nmw"><small>${esc(tName(n)) || '&nbsp;'}</small></span></button>`).join('');
 // ---------- Bracket ----------
 // Elimination rounds: 6 = round of 16, 3 = quarterfinals, 4 = semifinals, 5 = final. A matchup (a "series") is every match with the same round and
 // slot (inst), numbered by n. VEX Events lists only the matches that exist so far, so the rest of the bracket is drawn as empty slots that fill
@@ -1864,7 +1884,7 @@ function vMatches() {
   let tw = 0, tl = 0, tt = 0;
   if (mf === 'team') {
     h += `<div class="card mteam">${dd('mft', mfT, [['', 'Pick a team…'], ...teams().map(t => [t.number, t.number + ' · ' + t.name])], { value: mfT, label: 'Team to show matches for' })}</div>`;
-    list.forEach(m => { if (!scored(m)) return; const red = m.red.includes(mfT), a = red ? m.rs : m.bs, b = red ? m.bs : m.rs; a > b ? tw++ : a < b ? tl++ : tt++ });
+    list.forEach(m => { if (!scored(m)) return; const red = m.red.includes(mfT), a = red ? m.rs : m.bs, b = red ? m.bs : m.rs; a > b ? tw++ : a < b ? tl++ : tt++; const r = resFor(m, mfT); if (r !== (a > b ? 'w' : a < b ? 'l' : 't')) { if (r === 'w') { tw++; tl-- } else if (r === 'l') { tl++; tw-- } } });
     if (mfT) h += `<p class="mut meta">${list.length} ${list.length === 1 ? 'match' : 'matches'} for <b>${esc(mfT)}</b>${tw + tl + tt ? ` · ${tw}W ${tl}L${tt ? ' ' + tt + 'T' : ''} so far` : ''}</p>`;
   }
   h += list.map(m => {
@@ -2171,7 +2191,7 @@ function seasonCard(num) {
 function teamMatches(num) {
   const ms = matches().filter(m => m.red.includes(num) || m.blue.includes(num)); if (!ms.length) return { body: '<span class="mut">No matches yet.</span>', sub: '' };
   const played = ms.filter(scored), upcoming = ms.filter(m => !scored(m)), next = upcoming[0];
-  const won = played.filter(m => (m.red.includes(num) ? m.rs - m.bs : m.bs - m.rs) > 0).length, tied = played.filter(m => m.rs === m.bs).length, lost = played.length - won - tied;
+  const won = played.filter(m => resFor(m, num) === 'w').length, tied = played.filter(m => resFor(m, num) === 't').length, lost = played.length - won - tied;
   const who = spec ? esc(US) : 'us', rel = m => { const r = side(m, num); return r === 'ally' ? 'with ' + who : r === 'opp' ? 'against ' + who : '' };
   const away = next ? matches().filter(m => !scored(m)).indexOf(next) : -1;
   const nextSub = next ? [away <= 0 ? 'up next' : 'in ' + away + (away === 1 ? ' match' : ' matches'), tOf(next.sched), rel(next)].filter(Boolean).join(' · ') : 'all played';

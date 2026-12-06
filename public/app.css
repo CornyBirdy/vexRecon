@@ -325,6 +325,7 @@ body.out #sync{display:none}
 .chip.nowb{display:inline-flex;align-items:center;gap:6px}.chip.nowb svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .chip.mc{display:block;width:100%;max-width:100%;text-align:left}
 /* the name opens downward under the number: the row grows from 0 to its height, so the chip never widens or jumps sideways */
+.chip.mc .dqt{font:700 10px/1 var(--font);font-style:normal;margin-left:var(--s-2);padding:2px 5px;border-radius:var(--r-xs);background:var(--danger-soft);color:var(--danger);vertical-align:middle}
 .chip.mc .nmw{display:grid;grid-template-rows:0fr;opacity:0;visibility:hidden;transition:grid-template-rows var(--dur-3) var(--ease),opacity var(--dur-2) var(--ease),visibility 0s linear var(--dur-3)}
 .chip.mc .nmw small{display:block;min-height:0;overflow:hidden;font:400 12.5px/1.35 var(--font);text-overflow:ellipsis;white-space:nowrap;color:inherit}
 body.mnames .chip.mc .nmw{grid-template-rows:1fr;opacity:1;visibility:visible;transition-delay:0s}
