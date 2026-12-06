@@ -7,6 +7,7 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 ## [Unreleased]
 
 ### Added
+- **Clip the livestream and attach it to a team.** The livestream player has a scissors button. It opens a Save a clip panel under the video: pick the last 10, 20, 30 or 60 seconds, or set the start and end yourself (Now, −5 s, +5 s), Preview it, choose the team (the teams in the match that was on come up as buttons, or type another), add an optional note, and Save. Nothing is recorded; Recon remembers which stream video and which seconds, so clips cost nothing to store and sync to your team like other scouting notes. Saved clips are in the team's page (Clips) and on its scouting form (Livestream clips). Tap one to replay it in Recon's player, where it pauses at the end; Replay, Open on YouTube and Delete are there too. Only YouTube streams Recon can control can be clipped.
 - **Current match button on the Matches tab.** A button next to Team names scrolls the list to the match being played right now (or the next one up) and gives it a quick highlight. In Our matches it goes to the first of our matches from that point on.
 - **Livestream gestures.** In the player, double-tap to skip 5 seconds forward (double-tap the left third to go back 5; keep tapping to keep skipping), and press and hold to play at 2x until you let go. A small pill shows what happened. Single tap still shows or hides the controls. Vimeo and Twitch streams keep their own controls.
 

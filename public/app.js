@@ -783,7 +783,7 @@ function render() {
   if (justOpened && !reduced()) { const mx = $('#app .mx.reveal'); if (mx) growFold(mx, true) }
   lastView = key; justOpened = null; countUp();
   const md = $('#modal');
-  if (mTeam === ':watch') watchPaint(); else if (mTeam === ':streams') tsPaint(); else $('#mbody').innerHTML = mTeam === ':about' ? vAbout() : mTeam === ':changes' ? vChanges() : mTeam ? vTeam(mTeam) : '';
+  if (mTeam === ':watch') watchPaint(); else if (mTeam === ':clip') clipPaint(); else if (mTeam === ':streams') tsPaint(); else $('#mbody').innerHTML = mTeam === ':about' ? vAbout() : mTeam === ':changes' ? vChanges() : mTeam ? vTeam(mTeam) : '';
   if (mTeam && !modalShown) { md.style.display = 'block'; if (!reduced()) replay(md, 'opening') }
   else if (!mTeam) md.style.display = 'none';
   modalShown = !!mTeam;
@@ -795,10 +795,10 @@ function render() {
   if (tab === 'matches' && mf === 'bracket') requestAnimationFrame(() => requestAnimationFrame(brkLines));
 }
 function closeModal() {
-  const md = $('#modal');
-  if (reduced()) { mTeam = null; render(); return }
+  const md = $('#modal'), back = mTeam === ':clip' ? CP.back : null; // a clip opened from a team's page goes back to that page
+  if (reduced()) { mTeam = back; render(); return }
   md.classList.remove('opening'); md.classList.add('closing');
-  setTimeout(() => { md.classList.remove('closing'); mTeam = null; render() }, 180);
+  setTimeout(() => { md.classList.remove('closing'); mTeam = back; render() }, 180);
 }
 
 // Folded sections remember whether you opened them, so a teammate's change doesn't snap them shut.
@@ -1114,7 +1114,8 @@ const IC_VP = {
   vol: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4zM15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg>',
   mute: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 6v12l-4.5-3.5H4zM16 9.5l5 5M21 9.5l-5 5"/></svg>',
   full: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/></svg>',
-  exit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4v4H4M16 4v4h4M8 20v-4H4M16 20v-4h4"/></svg>'
+  exit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4v4H4M16 4v4h4M8 20v-4H4M16 20v-4h4"/></svg>',
+  clip: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="7" r="2.6"/><circle cx="6" cy="17" r="2.6"/><path d="M8 8.6 20 18M8 15.4 20 6"/></svg>'
 };
 let ytApiP = null;
 function ytApi() { // YouTube's player script, loaded once
@@ -1127,28 +1128,29 @@ function ytApi() { // YouTube's player script, loaded once
   });
   return ytApiP;
 }
-const vpCtl = () => `<button type="button" class="vptap" aria-label="Show or hide the player controls"></button><div class="vpfx" aria-hidden="true"></div><div class="vperr" role="alert" hidden></div>
+const vpCtl = clip => `<button type="button" class="vptap" aria-label="Show or hide the player controls"></button><div class="vpfx" aria-hidden="true"></div><div class="vperr" role="alert" hidden></div>
   <div class="vpbar" role="group" aria-label="Player controls">
     <div class="vpseek"><div class="vpin"><div class="vptrack"><i class="vpfill"></i></div><i class="vpknob"></i></div><input type="range" min="0" max="1" step="any" value="0" aria-label="Seek" disabled></div>
     <button type="button" class="vpb" data-k="play" aria-label="Play">${IC_VP.play}</button>
     <span class="vptime" hidden></span>
     <button type="button" class="vplive" hidden aria-pressed="true"><span>Live</span></button>
+    ${clip ? `<button type="button" class="vpb" data-k="clip" aria-label="Clip this moment">${IC_VP.clip}</button>` : ''}
     <button type="button" class="vpb" data-k="mute" aria-label="Mute">${IC_VP.vol}</button>
     <button type="button" class="vpb" data-k="fs" aria-label="Fullscreen">${IC_VP.full}</button>
   </div>`;
 // box = the .wplay element; o = { v, at } for a YouTube video, or { src } for an embed address; title for the iframe
 function vpMount(box, o) {
   const yt = !!o.v || /^https:\/\/www\.youtube-nocookie\.com\//.test(o.src || '');
-  box.innerHTML = `<div class="vp${yt ? ' ctl wait' : ''}"><iframe src="${esc(o.src || ytEmbed(o.v, o.at))}" data-v="${esc(o.src ? '' : o.v)}" title="${esc(o.title || 'Livestream')}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>${yt ? vpCtl() : ''}</div>`;
+  box.innerHTML = `<div class="vp${yt ? ' ctl wait' : ''}"><iframe src="${esc(o.src || ytEmbed(o.v, o.at))}" data-v="${esc(o.src ? '' : o.v)}" title="${esc(o.title || 'Livestream')}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>${yt ? vpCtl(box.id === 'wplay' && !spec) : ''}</div>`;
   if (yt) vpInit(box.firstElementChild, o);
 }
 document.addEventListener('fullscreenchange', () => document.querySelectorAll('.vp').forEach(v => v._fs && v._fs()));
 document.addEventListener('webkitfullscreenchange', () => document.querySelectorAll('.vp').forEach(v => v._fs && v._fs()));
 function vpInit(vp, o) {
   const f = vp.querySelector('iframe'), q = k => vp.querySelector(k), rng = q('input'), fill = q('.vpfill'), knob = q('.vpknob'), tm = q('.vptime'), lv = q('.vplive'), err = q('.vperr'),
-    bp = q('[data-k=play]'), bm = q('[data-k=mute]'), bf = q('[data-k=fs]');
+    bp = q('[data-k=play]'), bm = q('[data-k=mute]'), bf = q('[data-k=fs]'), bc = q('[data-k=clip]');
   let P = null, drag = false, hideT = 0, poll = 0, st = -1, at = o.at || 0, atLive = false, live = false;
-  vp._p = () => P;
+  vp._p = () => P; vp._stopAt = o.end || 0; // a clip plays up to its end, then pauses
   const playing = () => st === 1 || st === 3;
   const setIcon = (b, k, label) => { if (b.dataset.i !== k) { b.dataset.i = k; b.innerHTML = IC_VP[k]; b.setAttribute('aria-label', label) } };
   function show() { // controls up; away again after a few seconds while it plays
@@ -1161,6 +1163,7 @@ function vpInit(vp, o) {
     let cur, dur, mu, vd;
     try { st = P.getPlayerState(); cur = P.getCurrentTime() || 0; dur = P.getDuration() || 0; mu = P.isMuted(); vd = (P.getVideoData && P.getVideoData()) || {} } catch (e) { return }
     live = !!vd.isLive; at = cur;
+    if (vp._stopAt && cur >= vp._stopAt && (st === 1 || st === 3)) { vp._stopAt = 0; try { P.pauseVideo() } catch (e) {} st = 2; fxShow('End of clip', 'c', 1800); show() }
     const shown = drag ? +rng.value : cur, can = dur > 1, behind = Math.max(0, dur - cur);
     atLive = live && behind < 15;
     rng.disabled = !can; if (can) rng.max = dur; if (!drag) rng.value = cur;
@@ -1202,7 +1205,7 @@ function vpInit(vp, o) {
     if (ms) fxT = setTimeout(() => { fx.className = 'vpfx' }, ms);
   }
   function skip(dir) {
-    if (!P || !P.seekTo) return;
+    if (!P || !P.seekTo) return; vp._stopAt = 0;
     let cur = 0, dur = 0; try { cur = P.getCurrentTime() || 0; dur = P.getDuration() || 0 } catch (e) { return }
     const to = Math.max(0, dur > 1 ? Math.min(cur + dir * 5, dur) : cur + dir * 5); // never past the end, or the live edge
     chainUntil = performance.now() + 550; acc = dir === accDir && fx.classList.contains('on') ? acc + 5 : 5; accDir = dir;
@@ -1243,9 +1246,9 @@ function vpInit(vp, o) {
   function togglePlay() { if (!P) return; if (playing()) P.pauseVideo(); else { if (st === 0) P.seekTo(0, true); P.playVideo() } st = playing() ? 2 : 1; draw(); show() }
   bp.addEventListener('click', togglePlay);
   bm.addEventListener('click', () => { if (!P) return; if (P.isMuted()) { P.unMute(); if (!P.getVolume()) P.setVolume(100) } else P.mute(); draw(); show() });
-  lv.addEventListener('click', () => { if (!P) return; P.seekTo(Math.max(P.getDuration() || 0, 1e7), true); P.playVideo(); show(); setTimeout(draw, 400) });
+  lv.addEventListener('click', () => { if (!P) return; vp._stopAt = 0; P.seekTo(Math.max(P.getDuration() || 0, 1e7), true); P.playVideo(); show(); setTimeout(draw, 400) });
   rng.addEventListener('input', () => { drag = true; draw(); show() });
-  rng.addEventListener('change', () => { if (P) P.seekTo(+rng.value, true); drag = false; draw(); show() });
+  rng.addEventListener('change', () => { vp._stopAt = 0; if (P) P.seekTo(+rng.value, true); drag = false; draw(); show() });
   rng.addEventListener('blur', () => { drag = false });
   // fullscreen: the player's box goes fullscreen (so these controls stay), landscape where the browser allows it. Browsers with no element
   // fullscreen (iPhone Safari) get the same box stretched over the screen instead.
@@ -1259,6 +1262,7 @@ function vpInit(vp, o) {
     $('#modal').scrollTop = 0; vp.classList.add('fs'); document.body.classList.add('vpfs'); vp._fs();
   }
   bf.addEventListener('click', toggleFs);
+  if (bc) bc.addEventListener('click', async () => { if (isFs()) await toggleFs(); clipStart(vp) });
   vp.addEventListener('keydown', e => {
     const k = e.key, onBtn = e.target.closest('button:not(.vptap)'), onRng = e.target === rng; if (e.ctrlKey || e.metaKey || e.altKey) return;
     if ((k === ' ' || k === 'k') && !onBtn && !onRng) { e.preventDefault(); togglePlay() }
@@ -1286,8 +1290,8 @@ function watchPaint() {
   if (!e || !playable(e)) { mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2></div><button data-act="close">Close</button></div><div class="card"><p class="mut">This event’s stream can’t be played here any more.</p></div>`; return }
   let box = $('#wplay');
   if (!box) {
-    mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2><div class="mut">${esc(streamName(streamOf(e)))}${linksOf(e).length > 1 ? ' · ' + linksOf(e).length + ' streams' : ''}</div></div><button data-act="close">Close</button></div><div class="wplay" id="wplay"></div><div id="wpickbox"></div><div id="wfind"></div><div id="wrest"></div>`;
-    box = $('#wplay'); W.sync = true;
+    mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2><div class="mut">${esc(streamName(streamOf(e)))}${linksOf(e).length > 1 ? ' · ' + linksOf(e).length + ' streams' : ''}</div></div><button data-act="close">Close</button></div><div class="wplay" id="wplay"></div><div id="clipbox"></div><div id="wpickbox"></div><div id="wfind"></div><div id="wrest"></div>`;
+    box = $('#wplay'); W.sync = true; if (CL) clPaint();
   }
   if ((W.v || W.src) && !box.querySelector('iframe')) vpMount(box, { v: W.v, at: W.at, src: W.src, title: 'Event livestream' });
   const fd = $('#wfind'), has = vodsOf(e).length > 0; // searching only makes sense when Recon can skip to matches
@@ -1337,6 +1341,95 @@ function vWatchRest(e) {
   return `<p class="mut hint whead" role="status">${head}</p>${rows.length ? `<div class="wlist">${rows.map(row).join('')}</div>` : ''}${more}
   <div class="foot">${tnum ? `<button data-act="tsopen" data-t="${esc(tnum)}">${esc(tnum)} at other events</button>` : ''}<button data-act="wyt">Open on YouTube</button></div>
   <p class="mut hint">Recon works out where each match is from when it started on VEX Events and when the stream went live on YouTube. If the stream dropped out partway through a day, matches after the gap can start a little late.</p>`;
+}
+
+// ---------- Clips ----------
+// The scissors button in the livestream player saves a moment of the stream as a clip on a team: no video is recorded, Recon keeps which
+// video it was and where it starts and ends, and replays that stretch in its own player. Clips are scouting notes (kind 'clip', ref = the
+// team, one per team a clip is attached to), so they sync, work offline and show up on the team's page and scouting form.
+const CLIP_MAX = 300, CLIP_LENS = [10, 20, 30, 60];
+let CL = null; // the clip being made in the Livestream sheet: { v, s, e, label, teams, m (match id), extra (teams added by hand) }
+let CP = { id: '', back: null, h: '' }; // the clip playing in its own sheet, and the sheet to return to
+const clipMeta = n => [n.matchLabel ? 'Match ' + esc(n.matchLabel) : '', hms(n.s) + '–' + hms(n.e) + ' (' + Math.round(n.e - n.s) + ' s)', esc(n.by || ''), when(n.ts)].filter(Boolean).join(' · ');
+const clipRow = n => `<div class="clip"><button type="button" class="clipgo" data-act="clipplay" data-id="${esc(n.id)}" aria-label="Play clip: ${esc(n.label || 'Clip')}"><span class="ci">${IC_PLAY}</span><span class="grow"><b>${esc(n.label || 'Clip')}</b><span class="mut">${clipMeta(n)}</span></span></button><button type="button" class="d" data-act="delnote" data-id="${esc(n.id)}">Delete</button></div>`;
+const clipsBody = num => { const cs = notes('clip', num); return (cs.length ? `<div class="cliplist">${cs.map(clipRow).join('')}</div>` : '<p class="mut">No clips yet. Tap the scissors in the livestream player to save a moment of a match here.</p>') + (JUMPER_ON && playable(evObj() || {}) ? `<div class="foot"><button class="pb" data-act="watch">${IC_PLAY}Open the livestream</button></div>` : '') };
+// the match that was on at this point of the video (its start up to 12 minutes back), to offer its teams
+function clipMatchAt(v, t) {
+  const e = evObj(), vd = e && vodsOf(e).find(x => x.v === v); if (!vd) return null;
+  const abs = vd.s + t * 1000; let best = null;
+  for (const m of matches()) { const r = Date.parse(m.ran || ''); if (r && r <= abs + 60e3 && abs - r < 12 * 60e3 && (!best || r > best.r)) best = { m, r } }
+  return best && best.m;
+}
+function clipStart(vp) {
+  const P = vp._p && vp._p(); if (!P) return;
+  let cur = 0, vd = {}; try { cur = P.getCurrentTime() || 0; vd = P.getVideoData() || {} } catch (e) { return }
+  const v = vd.video_id || (vp.querySelector('iframe') || {}).dataset.v; if (!v) { toast('This stream can’t be clipped.'); return }
+  const e = Math.max(Math.floor(cur), 1), m = clipMatchAt(v, cur), q = W.mode === 'team' ? W.qt.toUpperCase().trim() : '';
+  CL = { v, s: Math.max(0, e - 20), e, label: '', teams: m && q && q !== US && (m.red.includes(q) || m.blue.includes(q)) ? [q] : [], m: m ? m.id : '', extra: [] };
+  clPaint(); const b = $('#clipbox'), w = $('#wplay'); if (b && w) { b.style.scrollMarginTop = w.offsetHeight + 'px'; setTimeout(() => b.scrollIntoView({ block: 'start', behavior: reduced() ? 'instant' : 'smooth' }), 60) } // the player stays stuck to the top, so stop just below it
+}
+const clPlayer = () => { const vp = document.querySelector('#wplay .vp'); return vp && vp._p && vp._p() ? vp : null };
+const clNow = () => { const vp = clPlayer(); try { return vp ? Math.floor(vp._p().getCurrentTime() || 0) : null } catch (e) { return null } };
+function clPaint() {
+  const box = $('#clipbox'); if (!box) return;
+  if (!CL) { box.innerHTML = ''; return }
+  const keep = $('#cll'); if (keep) CL.label = keep.value;
+  const m = CL.m && S.matches.find(x => x.id === CL.m), near = m ? [...m.red, ...m.blue].filter(t => t !== US) : [], all = [...new Set([...near, ...CL.extra])];
+  const ok = CL.e > CL.s && CL.e - CL.s <= CLIP_MAX && CL.teams.length, len = Math.round(CL.e - CL.s);
+  const t = (k, l) => `<div class="clrow"><span class="lbl">${l}</span><b class="num">${hms(CL[k])}</b><span class="clbtn"><button type="button" data-act="clset" data-k="${k}" data-d="-5">−5 s</button><button type="button" data-act="clset" data-k="${k}" data-d="5">+5 s</button><button type="button" data-act="clnow" data-k="${k}">Now</button></span></div>`;
+  box.innerHTML = `<div class="card clipcard"><div class="nhead"><h2>Save a clip</h2><button type="button" class="link" data-act="clcancel">Cancel</button></div>
+  <p class="mut hint">Keeps this part of the stream for a team’s scouting page. Nothing is recorded, Recon just remembers where it is.</p>
+  <div class="wchips cllens" role="group" aria-label="Clip length">${CLIP_LENS.map(n => `<button type="button" class="chip ${len === n ? 'on' : ''}" data-act="cllen" data-n="${n}" aria-pressed="${len === n}">Last ${n} s</button>`).join('')}</div>
+  ${t('s', 'Starts')}${t('e', 'Ends')}
+  <div class="clinfo mut" role="status">${CL.e <= CL.s ? 'The end has to be after the start.' : len > CLIP_MAX ? 'Clips can be up to 5 minutes long.' : `${len} seconds`}</div>
+  <div class="ff"><div class="lbl">Team${m ? ' <span class="mut">in ' + esc(m.label) + '</span>' : ''}</div><div class="wchips" role="group" aria-label="Teams to attach the clip to">${all.map(n => { const isR = m && m.red.includes(n), on = CL.teams.includes(n); return `<button type="button" class="chip ${on ? 'on' : ''}" data-act="clteam" data-t="${esc(n)}" aria-pressed="${on}"><span class="${m && !on ? (isR ? 'cred' : 'cblue') : ''}">${esc(n)}</span></button>` }).join('')}</div>
+    <div class="row clmore"><input id="clx" data-combo="teams" autocomplete="off" autocapitalize="characters" placeholder="${all.length ? 'Another team' : 'Team number'}" aria-label="Add a team"><button type="button" data-act="cladd">Add</button></div></div>
+  <div class="ff"><label class="lbl" for="cll">What’s in it <span class="mut">(optional)</span></label><input id="cll" maxlength="80" autocomplete="off" placeholder="e.g. Skills run, scores 3 in a row" value="${esc(CL.label)}"></div>
+  <div class="foot"><button type="button" data-act="clprev">Preview</button><button type="button" class="p" data-act="clsave" ${ok ? '' : 'disabled'}>Save clip</button></div>${!CL.teams.length ? '<p class="mut hint">Pick the team the clip is about to save it.</p>' : ''}</div>`;
+}
+function clipAct(a, b) {
+  const vp = clPlayer(), cur = clNow();
+  if (a === 'clcancel') { CL = null; clPaint(); return }
+  if (!CL) return;
+  if (a === 'cllen') { const n = +b.dataset.n, e = cur === null ? CL.e : Math.max(cur, 1); CL.e = e; CL.s = Math.max(0, e - n) }
+  else if (a === 'clset') CL[b.dataset.k] = Math.max(0, CL[b.dataset.k] + (+b.dataset.d))
+  else if (a === 'clnow') { if (cur === null) return; CL[b.dataset.k] = cur }
+  else if (a === 'clteam') { const t = b.dataset.t; const keep = $('#cll'); if (keep) CL.label = keep.value; CL.teams = CL.teams.includes(t) ? CL.teams.filter(x => x !== t) : [...CL.teams, t] }
+  else if (a === 'cladd') {
+    const i = $('#clx'), t = norm(i ? i.value : ''); if (!t) return;
+    if (t === US) { toast('Scouting and clips are turned off for our own team.'); return }
+    if (!teams().some(x => x.number === t)) { toast(t + ' isn’t at this event.'); return }
+    if (!CL.extra.includes(t)) CL.extra.push(t); if (!CL.teams.includes(t)) CL.teams.push(t);
+  }
+  else if (a === 'clprev') { if (vp) { vp._stopAt = CL.e; vp._p().seekTo(CL.s, true); vp._p().playVideo(); if (vp._show) vp._show() } return }
+  else if (a === 'clsave') {
+    const keep = $('#cll'); if (keep) CL.label = keep.value;
+    if (CL.e <= CL.s || CL.e - CL.s > CLIP_MAX || !CL.teams.length) return;
+    const m = CL.m && S.matches.find(x => x.id === CL.m), ts = Date.now(), me = name || 'Someone', label = CL.label.trim().slice(0, 80);
+    CL.teams.forEach(t => put('notes', 'clip_' + ts.toString(36) + '_' + t.toLowerCase(), { eventId: ev, kind: 'clip', ref: t, refName: tName(t), v: CL.v, s: Math.round(CL.s), e: Math.round(CL.e), label, match: m ? m.id : '', matchLabel: m ? m.label : '', by: me, ts }));
+    toast('Clip saved to ' + CL.teams.join(', ') + '.'); CL = null; clPaint(); return
+  }
+  clPaint();
+}
+// A saved clip, in its own sheet: the same player, started at the clip and paused at its end.
+const clipNote = () => S.notes.find(n => n.id === CP.id && n.kind === 'clip');
+function clipOpen(id) { CP = { id, back: mTeam && mTeam !== ':clip' ? mTeam : null, h: '' }; mTeam = ':clip'; render() }
+function clipInfo(n) {
+  if (!n) return `<div class="card"><p class="mut">This clip was deleted.</p></div>`;
+  return `<div class="card clipinfo"><h2><span class="num">${esc(n.ref)}</span> ${esc(tName(n.ref))}</h2><p>${esc(n.label || 'Clip')}</p><p class="mut">${clipMeta(n)}</p>
+  <div class="foot"><button type="button" class="pb" data-act="clipagain">Replay clip</button><button type="button" data-act="clipyt">Open on YouTube</button><button type="button" class="d" data-act="clipdel">Delete clip</button></div></div>`;
+}
+function clipPaint() {
+  const mb = $('#mbody'), n = clipNote(); let box = $('#cplay');
+  if (!box) {
+    mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Clip</h2><div class="mut" id="clsub"></div></div><button data-act="close">Close</button></div><div class="wplay" id="cplay"></div><div id="cinfo"></div>`;
+    box = $('#cplay'); if (n) vpMount(box, { v: n.v, at: n.s, end: n.e, title: 'Clip' });
+  }
+  const h = clipInfo(n) + (n ? n.id : ''), ci = $('#cinfo'); if (CP.h !== h) { CP.h = h; ci.innerHTML = clipInfo(n); $('#clsub').textContent = n ? (n.matchLabel ? 'Match ' + n.matchLabel + ' · ' : '') + hms(n.s) + '–' + hms(n.e) : '' }
+}
+function clipPlayAgain() {
+  const n = clipNote(), vp = document.querySelector('#cplay .vp'), P = vp && vp._p && vp._p(); if (!n || !P) return;
+  vp._stopAt = n.e; P.seekTo(n.s, true); P.playVideo(); if (vp._show) vp._show();
 }
 
 // Team streams: type a team number and Recon finds every event it entered this season, each event's stream, and the team's matches
@@ -1822,7 +1915,7 @@ function vScout() {
       fld('f_driveNotes', 'Driving notes', `<textarea id="f_driveNotes" data-f="driveNotes" placeholder="e.g. Plays good defence, but slow to get back to the scoring zone">${esc(d.driveNotes)}</textarea>`, 'How they drive, their strategy, mistakes, how well they play defence.'))}
     ${sect('Robot', 'The build itself.',
       fld('f_robotType', 'Robot type & design', `<input id="f_robotType" data-f="robotType" value="${esc(d.robotType)}" placeholder="e.g. 6-motor tank drive, roller intake, arm scorer">`, 'Drivetrain, intake and scoring mechanism.') +
-      fldR('speed', 'Speed', d.speed) + fldR('durability', 'Durability', d.durability, 'Will it survive a hard match?') + photosField(scTeam))}
+      fldR('speed', 'Speed', d.speed) + fldR('durability', 'Durability', d.durability, 'Will it survive a hard match?') + photosField(scTeam) + clipsField(scTeam))}
     ${sect('Scoring', 'How well they score during a match.',
       fldR('scoring', 'Scoring ability', d.scoring) +
       fldR('scoreSpeed', 'Scoring speed', d.scoreSpeed, 'How fast do they score during a match?') +
@@ -2034,6 +2127,7 @@ const photosNote = 'Up to 3 per team. Photos are kept for your 5 most recent eve
 // On a team's page: the robot photos taken while scouting, to look at (tap for full size). Adding and deleting happen in the scouting form.
 const photosStrip = num => { const ph = phList(num); return ph.length ? `<div class="phstrip" aria-label="Robot photos">${ph.map(p => `<button type="button" class="phimg" data-act="phview" data-id="${esc(p.id)}" data-t="${esc(num)}" aria-label="View robot photo"><img src="${p.img}" alt="Robot photo of team ${esc(num)}" loading="lazy">${p.wait ? '<span class="phwait">Waiting to send</span>' : ''}</button>`).join('')}</div>` : '' };
 // In the scouting form: a block inside the Robot section.
+const clipsField = num => `<div class="ff"><div class="lbl">Livestream clips</div><div class="mut hint">Moments of their matches saved from the livestream. Tap one to watch it.</div>${clipsBody(num)}</div>`;
 const photosField = num => `<div class="ff"><div class="lbl">Robot photos</div><div class="mut hint">Take a picture of their robot. ${photosNote}</div>${photosInner(num)}</div>`;
 
 // Everything the VEX app shows for a team, for the whole season: skills, record, event history, awards.
@@ -2111,6 +2205,7 @@ function vTeam(num) {
   ${photosStrip(num)}
   ${eventCard(num)}
   ${fold('d-tavg', 'Scouting', avgBody + `<details class="sub" id="d-tentries" ${det('d-tentries', false)}><summary>Scouting entries${sc.length || qn.length ? ' (' + (sc.length + qn.length) + ')' : ''}</summary>${entriesBody}</details>`, true, sc.length ? sc.length + (sc.length === 1 ? ' entry' : ' entries') : '')}
+  ${fold('d-tclips', 'Clips', clipsBody(num), false, notes('clip', num).length ? String(notes('clip', num).length) : '')}
   ${matchesCard}
   ${seasonCard(num)}
   ${fold('d-treq', 'Alliance requests', rq.map(n => `<div class="note">${esc(n.text)}</div>`).join('') || '<span class="mut">None</span>', false, rq.length ? String(rq.length) : '')}
@@ -2409,6 +2504,11 @@ document.addEventListener('click', e => {
   else if (a === 'watch' && JUMPER_ON) wOpen(evObj());
   else if (a === 'jump' && JUMPER_ON) { const m = S.matches.find(x => x.id === b.dataset.id); if (m) { if (vodAt(evObj(), m)) watchMatch(m, true); else wOpen(evObj(), m) } }
   else if (a === 'wpick') wPickGo(+b.dataset.i)
+  else if (/^cl(set|now|len|team|add|prev|save|cancel)$/.test(a)) clipAct(a, b)
+  else if (a === 'clipplay') clipOpen(b.dataset.id)
+  else if (a === 'clipagain') clipPlayAgain()
+  else if (a === 'clipyt') { const n = clipNote(); if (n) openOut(ytWatch(n.v, n.s)) }
+  else if (a === 'clipdel') { if (sure(b)) { const n = clipNote(); if (n) del('notes', n.id); closeModal() } }
   else if (a === 'streamadd') { const box = $('#srows'); if (box && box.children.length < MAXL) { box.insertAdjacentHTML('beforeend', srow({ u: '', l: '' }, box.children.length + 1)); box.lastElementChild.querySelector('.slink').focus(); if (box.children.length >= MAXL) b.disabled = true } }
   else if (a === 'streamdel') { const r = b.closest('.strow'); if (r.parentNode.children.length > 1) r.remove(); else r.querySelectorAll('input').forEach(i => { i.value = '' }); streamSave(true) }
   else if (a === 'streamcopy') { const l = listedOf(evObj()); upd('events', ev, { streams: l, stream: l.length ? l[0].u : '' }) }

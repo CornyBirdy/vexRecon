@@ -387,6 +387,23 @@ button.wrow .num{font-size:17px;min-width:64px;margin:0}
 .wts{font-size:13px;font-variant-numeric:tabular-nums;min-width:52px;text-align:right}
 button.wrow.on{box-shadow:inset 0 0 0 2px var(--accent)}button.wrow.on .num{color:var(--accent-text)}
 
+/* clips: the scissors button in the player, the Save a clip panel under it, and a team's list of clips */
+.clipcard{margin-top:var(--s-2)}.clipcard .nhead{display:flex;align-items:center;justify-content:space-between;gap:var(--s-3)}.clipcard .nhead h2{margin:0}
+.cllens{display:flex;flex-wrap:wrap;gap:var(--s-1);margin:var(--s-2) 0}.cllens .chip{margin:0}
+.clrow{display:flex;align-items:center;gap:var(--s-3);min-height:44px;border-top:1px solid var(--hairline)}.clrow .lbl{width:52px;flex:none;color:var(--ink-muted);font-size:14px}
+.clrow .num{flex:1;min-width:0;font-size:18px;font-variant-numeric:tabular-nums}.clbtn{display:flex;gap:var(--s-1)}.clbtn button{min-height:36px;padding:0 10px;font-size:14px}
+.clinfo{margin:var(--s-1) 0 var(--s-3);font-size:13.5px;font-variant-numeric:tabular-nums}
+.clipcard .wchips .chip{margin:0 var(--s-1) var(--s-1) 0}.chip .cred{color:var(--alliance-red)}.chip .cblue{color:var(--alliance-blue)}
+.clmore{margin-top:var(--s-1)}.clmore input{flex:1;min-width:0}
+.cliplist{display:flex;flex-direction:column;gap:var(--s-2)}
+.clip{display:flex;align-items:center;gap:var(--s-2)}
+button.clipgo{display:flex;align-items:center;gap:var(--s-3);flex:1;min-width:0;min-height:52px;padding:var(--s-2) var(--s-3);text-align:left;border-radius:var(--r-md);font-weight:400}
+.clipgo .grow{display:flex;flex-direction:column;gap:2px;min-width:0;font-size:13.5px;line-height:1.35}.clipgo b{font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.clipgo .ci{flex:none;width:34px;height:34px;border-radius:50%;background:var(--accent-soft);color:var(--accent-text);display:inline-flex;align-items:center;justify-content:center}
+.clipgo .ci svg{width:16px;height:16px;fill:currentColor}
+.clip>button.d{flex:none;min-height:36px;padding:0 var(--s-3);font-size:13px}
+.clipinfo h2{margin:0 0 var(--s-1)}.clipinfo p{margin:0 0 var(--s-1)}
+
 /* scouting order, jobs and ASAP (Scout tab, Event home, team page) */
 .mtag.asap{background:var(--danger);border-color:var(--danger);color:var(--ground)}
 .mtag.n{background:var(--surface-raised);border-color:var(--hairline);color:var(--ink)}
