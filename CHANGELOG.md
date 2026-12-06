@@ -6,6 +6,8 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-07: Disqualification fix
+
 ### Fixed
 - **A disqualified team now counts as a loss, and the other alliance as a win.** VEX Events does not mark a disqualification in the match data, only in the official records. When a team's official wins are one fewer than its scores give it, Recon finds the match, shows a DQ tag on that team, gives the other alliance a win too (the DQ'd team's partner keeps the result by score), so Our matches, the win bar, team pages and team filters match the official standings (for example Q70 at Nationals, 108–107 for red but red was DQ'd).
 
