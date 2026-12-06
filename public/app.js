@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const norm = s => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
 const slug = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const APP = { name: 'Recon', version: '1.10.0' };
+const APP = { name: 'Recon', version: '1.11.0' };
 // Signed in as one team: its number is "us" everywhere. Scout names are the team's own list (Team settings).
 let US = '', NAMES = [];
 const COLS = ['events', 'teams', 'matches', 'notes', 'config', 'rankings', 'stats'];
@@ -894,6 +894,11 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
   <div class="foot"><span class="grow"></span><button class="d" data-act="logout">Log out</button></div></details>`;
 // What's new, in plain words (the full history is CHANGELOG.md). Newest first; add a line here when something users will notice changes.
 const CHANGES = [
+  ['1.11.0', [
+    'Clip the livestream: the scissors button in the player saves the last 10 to 60 seconds (or your own range) to a team, and clips replay from the team page and its scouting form.',
+    'Player gestures: double-tap to skip 5 seconds (left third goes back), and press and hold to play at 2x.',
+    'Matches tab has a Current match button that scrolls to the match being played now, or the next one.',
+  ]],
   ['1.10.0', [
     'The livestream player has its own controls: play and pause, a seek bar, a Live button, mute and fullscreen, which turns your phone to landscape.',
     'Events with more than one stream: Watch livestream shows a Streams card, and each match opens the right day’s video. Add up to five stream links, each with a label like Day 2, in More → Livestream.',
