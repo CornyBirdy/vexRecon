@@ -1127,7 +1127,7 @@ function ytApi() { // YouTube's player script, loaded once
   });
   return ytApiP;
 }
-const vpCtl = () => `<button type="button" class="vptap" aria-label="Show or hide the player controls"></button><div class="vperr" role="alert" hidden></div>
+const vpCtl = () => `<button type="button" class="vptap" aria-label="Show or hide the player controls"></button><div class="vpfx" aria-hidden="true"></div><div class="vperr" role="alert" hidden></div>
   <div class="vpbar" role="group" aria-label="Player controls">
     <div class="vpseek"><div class="vpin"><div class="vptrack"><i class="vpfill"></i></div><i class="vpknob"></i></div><input type="range" min="0" max="1" step="any" value="0" aria-label="Seek" disabled></div>
     <button type="button" class="vpb" data-k="play" aria-label="Play">${IC_VP.play}</button>
@@ -1193,10 +1193,50 @@ function vpInit(vp, o) {
         err.textContent = (c === 100 ? 'This video isn’t available any more.' : c === 101 || c === 150 ? 'The owner of this video doesn’t let it play outside YouTube.' : 'This video couldn’t be played.') + ' Try Open on YouTube.'; err.hidden = false }
     } });
   }).catch(() => { clearTimeout(slow); if (vp.isConnected) native() });
-  // taps and clicks
-  q('.vptap').addEventListener('click', e => { // a mouse click plays or pauses; a tap shows or hides the controls (and plays when paused)
+  // taps and gestures on the picture: one tap shows or hides the controls, a double tap skips 5 seconds (left third back, the rest forward;
+  // keep tapping to keep skipping), and holding down plays at 2x until you let go
+  const tap = q('.vptap'), fx = q('.vpfx');
+  let fxT = 0, tapT = 0, lastTap = 0, chainUntil = 0, acc = 0, accDir = 0, held = false, holdT = 0, prevRate = 1, swallow = 0, dx = 0, dy = 0;
+  function fxShow(txt, cls, ms) {
+    clearTimeout(fxT); fx.className = 'vpfx'; void fx.offsetWidth; fx.textContent = txt; fx.className = 'vpfx on ' + cls;
+    if (ms) fxT = setTimeout(() => { fx.className = 'vpfx' }, ms);
+  }
+  function skip(dir) {
+    if (!P || !P.seekTo) return;
+    let cur = 0, dur = 0; try { cur = P.getCurrentTime() || 0; dur = P.getDuration() || 0 } catch (e) { return }
+    const to = Math.max(0, dur > 1 ? Math.min(cur + dir * 5, dur) : cur + dir * 5); // never past the end, or the live edge
+    chainUntil = performance.now() + 550; acc = dir === accDir && fx.classList.contains('on') ? acc + 5 : 5; accDir = dir;
+    if (dir > 0 && to - cur < 0.5 && live) { fxShow('Live', 'r', 700); return }
+    P.seekTo(to, true); show(); setTimeout(draw, 150);
+    fxShow((dir < 0 ? '−' : '+') + acc + 's', dir < 0 ? 'l' : 'r', 700);
+  }
+  function endHold() {
+    clearTimeout(holdT); if (!held) return; held = false; vp.classList.remove('boost');
+    try { P.setPlaybackRate(prevRate) } catch (e) {} fx.className = 'vpfx';
+  }
+  tap.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button) return;
+    dx = e.clientX; dy = e.clientY; clearTimeout(holdT);
+    holdT = setTimeout(() => {
+      if (!P || !playing() || !P.setPlaybackRate) return;
+      try { prevRate = P.getPlaybackRate() || 1; P.setPlaybackRate(2) } catch (e) { return }
+      held = true; if (navigator.vibrate) try { navigator.vibrate(8) } catch (e) {}
+      vp.classList.add('boost'); fxShow('2×', 'c');
+    }, 400);
+  });
+  tap.addEventListener('pointermove', e => { if (!held && Math.hypot(e.clientX - dx, e.clientY - dy) > 10) clearTimeout(holdT) });
+  ['pointerup', 'pointercancel'].forEach(t => tap.addEventListener(t, () => { if (held) swallow = performance.now() + 120; endHold() }));
+  tap.addEventListener('contextmenu', e => e.preventDefault());
+  document.addEventListener('visibilitychange', () => { if (document.hidden) endHold() });
+  tap.addEventListener('click', e => { // a mouse click plays or pauses; a tap shows or hides the controls (and plays when paused)
+    if (performance.now() < swallow) return; // the click that follows letting go of a 2x hold
     if (e.pointerType === 'mouse') { togglePlay(); return }
-    if (vp.classList.contains('idle')) show(); else if (!playing()) togglePlay(); else { clearTimeout(hideT); vp.classList.add('idle') }
+    const r = tap.getBoundingClientRect(), dir = e.clientX - r.left < r.width / 3 ? -1 : 1, now = performance.now();
+    if (P && !vp.classList.contains('wait') && (tapT && now - lastTap < 300 || now < chainUntil)) { clearTimeout(tapT); tapT = 0; lastTap = now; skip(dir); return }
+    lastTap = now; clearTimeout(tapT);
+    tapT = setTimeout(() => { // not followed by a second tap: it was a single tap
+      tapT = 0; if (vp.classList.contains('idle')) show(); else if (!playing()) togglePlay(); else { clearTimeout(hideT); vp.classList.add('idle') }
+    }, 280);
   });
   vp.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') show() });
   vp.addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) show() });
