@@ -665,7 +665,11 @@ function countUp() {
   document.querySelectorAll('#app [data-count]').forEach(el => {
     const to = +el.dataset.count, ck = el.dataset.ck, from = ck in lastCounts ? lastCounts[ck] : 0; lastCounts[ck] = to;
     if (reduced() || from === to) return;
-    const t0 = performance.now(), d = 650, f = t => { const p = Math.min(1, (t - t0) / d); el.textContent = Math.round(from + (to - from) * (1 - Math.pow(1 - p, 3))); if (p < 1) requestAnimationFrame(f) };
+    // Count inside a box that already has its final width and isolates its layout, so the changing digits repaint the number only
+    // (they used to re-lay-out the whole card on every frame, which is what made the Event tab judder on a phone).
+    el.style.width = el.getBoundingClientRect().width + 'px'; el.classList.add('counting');
+    const t0 = performance.now(), d = 650; let shown = from;
+    const f = t => { const p = Math.min(1, (t - t0) / d), v = Math.round(from + (to - from) * (1 - Math.pow(1 - p, 3))); if (v !== shown) { shown = v; el.textContent = v } if (p < 1) requestAnimationFrame(f); else { el.classList.remove('counting'); el.style.width = '' } };
     el.textContent = from; requestAnimationFrame(f);
   });
 }

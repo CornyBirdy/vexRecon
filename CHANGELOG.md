@@ -6,6 +6,9 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+### Fixed
+- **Switching to the Event tab is smoother on a phone.** The green dot in “Live now” pulsed by redrawing a glow around it, which made the phone repaint the whole page on every frame, both while the tab slid in and for as long as you stayed on it. It is now a ring the graphics chip scales and fades, so it looks the same without the cost. The big rank and match numbers also count up without re-laying-out the whole card, and the rank graph’s dots animate by column instead of one by one.
+
 ### Changed
 - Skills: Season best / This event is back as a switch under the description. The corner button now only sorts.
 
