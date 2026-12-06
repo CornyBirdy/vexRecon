@@ -6,6 +6,9 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+### Added
+- **Current match button on the Matches tab.** A button next to Team names scrolls the list to the match being played right now (or the next one up) and gives it a quick highlight. In Our matches it goes to the first of our matches from that point on.
+
 ## [1.10.0] - 2026-12-06: Custom player controls, multiple streams per event, 12-hour clock
 
 ### Fixed

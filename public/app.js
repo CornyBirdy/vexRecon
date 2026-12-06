@@ -857,6 +857,7 @@ const nameChips = () => NAMES.map(n => `<button class="chip ${name === n ? 'on' 
 const empty = msg => `<p class="mut empty">${msg}</p>`;
 
 const IC_REFRESH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.2L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.5 4.2l1.5-1.7M20 20v-4.5h-4.5"/></svg>';
+const IC_NOW = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg>';
 const IC_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
 const IC_OUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
 const IC_X = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
@@ -1721,7 +1722,7 @@ function vMatches() {
   const finals = elimMatches().length ? ser5() : null;
   let h = `<section class="panel">${recStat(all.filter(m => side(m)))}</section>` +
     segBar([['ours', spec ? US : 'Our matches'], ['all', 'All matches'], ['team', 'By team']], mf, 'mfilter') +
-    `<div class="mtools ${hasElim ? 'two' : ''}">${hasElim ? `<button class="bnote" data-act="bkopen">${IC_RANK}<span><b>${finals && finals.winner ? 'Finals are over' : 'Finals bracket is out'}</b></span><i aria-hidden="true">›</i></button>` : ''}<button class="chip ${mnames ? 'on' : ''}" data-act="mnames" aria-pressed="${mnames}">Team names</button></div>`;
+    `<div class="mtools ${hasElim ? 'two' : ''}">${hasElim ? `<button class="bnote" data-act="bkopen">${IC_RANK}<span><b>${finals && finals.winner ? 'Finals are over' : 'Finals bracket is out'}</b></span><i aria-hidden="true">›</i></button>` : ''}<span class="mbtns">${list.length ? `<button class="chip nowb" data-act="mnow">${IC_NOW}Current match</button>` : ''}<button class="chip ${mnames ? 'on' : ''}" data-act="mnames" aria-pressed="${mnames}">Team names</button></span></div>`;
   let tw = 0, tl = 0, tt = 0;
   if (mf === 'team') {
     h += `<div class="card mteam">${dd('mft', mfT, [['', 'Pick a team…'], ...teams().map(t => [t.number, t.number + ' · ' + t.name])], { value: mfT, label: 'Team to show matches for' })}</div>`;
@@ -2378,6 +2379,12 @@ document.addEventListener('click', e => {
   else if (a === 'tsfind') { const t = norm(($('#tsin') || {}).value); if (t) tsFind(t, t === TS.team && !!TS.evs.length); else { TS.err = 'Type a team number first.'; tsPaint() } }
   else if (a === 'tsgo') tsGo(b.dataset.sku, b.dataset.mid);
   else if (a === 'tsout' || a === 'wext') openOut(b.dataset.u);
+  else if (a === 'mnow') { // scroll to the match being played now (or the next one up), as seen in the list on screen
+    const all = matches(), ord = m => m.order || 0, cur = all.filter(m => m.ran && !scored(m)).sort((x, y) => ord(x) - ord(y))[0] || all.find(m => !scored(m)) || all[all.length - 1];
+    const cards = [...document.querySelectorAll('#app .mhead[data-id]')], byId = id => all.find(m => m.id === id);
+    const hit = cur && (cards.find(c => c.dataset.id === cur.id) || cards.find(c => { const m = byId(c.dataset.id); return m && ord(m) >= ord(cur) }) || cards[cards.length - 1]);
+    if (hit) { const card = hit.closest('.card'); document.body.classList.add('mscroll'); setTimeout(() => document.body.classList.remove('mscroll'), 1800); card.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'center' }); setTimeout(() => flash(card), reduced() ? 0 : 350) }
+  }
   else if (a === 'gomatch') { const id = b.dataset.id; tab = 'matches'; ls('tab', tab); mf = 'ours'; ls('mf', mf); open[id] = true; justOpened = id; navAnim = 'fwd'; render(); const c = document.querySelector(`#app .mhead[data-id="${id}"]`); if (c) setTimeout(() => { c.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'start' }); flash(c.closest('.card')) }, 120) }
   else if (a === 'hrfmt') { ls('hr', b.dataset.v); render(); setStatus() }
   else if (a === 'tview') { tv = b.dataset.v; ls('tv', tv); navAnim = 'seg'; render() }

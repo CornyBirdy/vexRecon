@@ -320,6 +320,9 @@ body.out #sync{display:none}
 
 /* match cards: show team names */
 .mtools{display:flex;justify-content:flex-end;margin:var(--s-2) 0 0}
+.mscroll .mcard{content-visibility:visible} /* while jumping, measure every card so the smooth scroll lands on the right one */
+.mbtns{display:inline-flex;margin-left:auto;flex-wrap:wrap;justify-content:flex-end;gap:var(--s-2)}.mbtns .chip{margin:0}
+.chip.nowb{display:inline-flex;align-items:center;gap:6px}.chip.nowb svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .chip.mc{display:block;width:100%;max-width:100%;text-align:left}
 /* the name opens downward under the number: the row grows from 0 to its height, so the chip never widens or jumps sideways */
 .chip.mc .nmw{display:grid;grid-template-rows:0fr;opacity:0;visibility:hidden;transition:grid-template-rows var(--dur-3) var(--ease),opacity var(--dur-2) var(--ease),visibility 0s linear var(--dur-3)}
