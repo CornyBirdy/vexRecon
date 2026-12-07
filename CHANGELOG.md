@@ -6,8 +6,13 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-07: Next match, smoother Event tab, bracket colours
+
 ### Added
 - **Next match button on the Matches tab.** Next to Current match, it jumps to the next match that has not started yet (in Our matches, our next match; in All matches and By team, the next one in that list).
+
+### Changed
+- **The Finals bracket shows red and blue alliance colours** on each side of every matchup.
 
 ### Fixed
 - **The jump buttons now highlight the card after the scroll finishes.** The highlight used to start on a timer, so on a long smooth scroll it could play before the card arrived. It now waits until the scroll has stopped.

@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const norm = s => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
 const slug = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const APP = { name: 'Recon', version: '1.12.0' };
+const APP = { name: 'Recon', version: '1.13.0' };
 // Signed in as one team: its number is "us" everywhere. Scout names are the team's own list (Team settings).
 let US = '', NAMES = [];
 const COLS = ['events', 'teams', 'matches', 'notes', 'config', 'rankings', 'stats'];
@@ -938,6 +938,11 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
   <div class="foot"><span class="grow"></span><button class="d" data-act="logout">Log out</button></div></details>`;
 // What's new, in plain words (the full history is CHANGELOG.md). Newest first; add a line here when something users will notice changes.
 const CHANGES = [
+  ['1.13.0', [
+    'New Next match button beside Current match on the Matches tab.',
+    'The Event tab opens faster and no longer replays its counting animations each visit.',
+    'The Finals bracket shows red and blue alliance colours.',
+  ]],
   ['1.12.0', [
     'Disqualified teams are counted properly: a DQ shows as a loss with a DQ tag on that team, and the other alliance gets the win, so records match the official standings.',
   ]],
