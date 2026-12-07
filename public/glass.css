@@ -478,3 +478,7 @@ button.tile.btn b{font:700 22px/1.15 var(--font)}
 .nowline span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .nowline b{color:var(--ink)}
 .nowline.onfield span{color:var(--success)}
+
+/* bracket: Team names button and names under the numbers */
+.bkhead{display:flex;align-items:center;justify-content:space-between;gap:var(--s-2)}.bkhead h2{margin:0}.bkhead .chip{margin:0}
+.ba .bt .chip.mc{width:auto;min-width:0;max-width:100%}

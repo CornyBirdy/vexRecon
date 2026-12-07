@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const norm = s => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
 const slug = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const APP = { name: 'Recon', version: '1.13.0' };
+const APP = { name: 'Recon', version: '1.14.0' };
 // Signed in as one team: its number is "us" everywhere. Scout names are the team's own list (Team settings).
 let US = '', NAMES = [];
 const COLS = ['events', 'teams', 'matches', 'notes', 'config', 'rankings', 'stats'];
@@ -961,6 +961,11 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
   <div class="foot"><span class="grow"></span><button class="d" data-act="logout">Log out</button></div></details>`;
 // What's new, in plain words (the full history is CHANGELOG.md). Newest first; add a line here when something users will notice changes.
 const CHANGES = [
+  ['1.14.0', [
+    'The Finals bracket has a Team names button (shared with the Matches tab) that shows each team’s name under its number.',
+    'The bracket keeps its place while you scroll it sideways, and finals show real or estimated times instead of 9:30 am.',
+    'The match list marks the match on the field and the one coming up next. The Next match button is gone.',
+  ]],
   ['1.13.0', [
     'New Next match button beside Current match on the Matches tab.',
     'The Event tab opens faster and no longer replays its counting animations each visit.',
@@ -1911,7 +1916,7 @@ function vBracket() {
   const cols = BRK_ROUNDS.filter(([r]) => BRK_ROUNDS.findIndex(x => x[0] === r) >= BRK_ROUNDS.findIndex(x => x[0] === first));
   const cache = {}, ser = (r, k) => { const key = r + '|' + k; return key in cache ? cache[key] : (cache[key] = series(r, k, all)) };
   const prevOf = r => { const i = cols.findIndex(c => c[0] === r); return i > 0 ? cols[i - 1] : null };
-  const teamChips = (arr, m) => arr.map(n => `<button class="chip ${n === US ? 'me' : ''}" data-act="team" data-t="${esc(n)}">${esc(n)}</button>`).join('');
+  const teamChips = (arr, m) => arr.map(n => `<button class="chip mc ${n === US ? 'me' : ''}" data-act="team" data-t="${esc(n)}">${esc(n)}<span class="nmw"><small>${esc(tName(n)) || '&nbsp;'}</small></span></button>`).join('');
   const card = (r, k, n) => {
     const name = cols.find(c => c[0] === r)[2], title = r === 5 ? 'Final' : name + ' ' + k, sr = ser(r, k), prev = prevOf(r);
     if (!sr) { // not played yet: show who is already through from the matches that feed it
@@ -1930,7 +1935,7 @@ function vBracket() {
   };
   const per = r => { const i = cols.findIndex(c => c[0] === r); return Math.max(1, slots / Math.pow(2, i)) };
   const champ = ser(5, 1) && ser(5, 1).winner;
-  return `<div class="card"><h2>Bracket</h2><p class="mut">The elimination rounds. Arrows follow the winners; empty slots fill in as the matches are played.${champ ? ' Champions: <b>' + esc(champ.join(' · ')) + '</b>.' : ''}</p>
+  return `<div class="card"><div class="bkhead"><h2>Bracket</h2><button class="chip ${mnames ? 'on' : ''}" data-act="mnames" aria-pressed="${mnames}">Team names</button></div><p class="mut">The elimination rounds. Arrows follow the winners; empty slots fill in as the matches are played.${champ ? ' Champions: <b>' + esc(champ.join(' · ')) + '</b>.' : ''}</p>
   <div class="brk">${cols.map(([r, label]) => `<div class="bcol"><h3>${label}</h3><div class="bslots">${Array.from({ length: per(r) }, (_, i) => card(r, i + 1)).join('')}</div></div>`).join('')}</div></div>`;
 }
 function vMatches() {
@@ -2543,7 +2548,7 @@ document.addEventListener('click', e => {
   else if (a === 'import') doImport(v('sku'), sayIn('impmsg'));
   else if (a === 'reimport') { if (spec) { const s = skuOf(evObj()), say = sayIn('impmsg2'); say('Checking…'); api('/import', { sku: s, light: true }).then(() => pull()).then(() => say('')).catch(e => say('Couldn’t check: ' + String(e.message || e).slice(0, 100))) } else doImport(skuOf(evObj()), sayIn('impmsg2')) }
   else if (a === 'team') { mTeam = b.dataset.t; render() }
-  else if (a === 'mnames') { mnames = !mnames; ls('mnames', mnames ? '1' : '0'); document.body.classList.toggle('mnames', mnames); b.classList.toggle('on', mnames); b.setAttribute('aria-pressed', mnames) } // no re-render, so the names can animate open
+  else if (a === 'mnames') { mnames = !mnames; ls('mnames', mnames ? '1' : '0'); document.body.classList.toggle('mnames', mnames); b.classList.toggle('on', mnames); b.setAttribute('aria-pressed', mnames); if ($('#app .brk')) { requestAnimationFrame(brkLines); setTimeout(brkLines, 400) } } // no re-render, so the names can animate open
   else if (a === 'agedit') { agEdit = !agEdit; render() }
   else if (a === 'agadd') {
     const d = v('ag_d'), t = v('ag_t'), x = v('ag_x'), n = v('ag_n'), e = evObj(), cur = Array.isArray(e.agenda) ? e.agenda : [];

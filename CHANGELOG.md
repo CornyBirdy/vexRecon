@@ -6,7 +6,10 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-07: Team names on the bracket, current match marker, bracket fixes
+
 ### Added
+- **Team names on the Finals bracket.** A Team names button at the top of the bracket shows each team's name under its number. It is the same setting as the Matches tab, so your choice is shared and remembered.
 - **The match list marks where the event is up to.** The match on the field now gets a green "On the field" tag (or "Up next" between matches). When that match isn't in the list you're looking at (for example in Our matches), a line shows where it falls between your matches. Current match jumps to it.
 
 ### Changed
