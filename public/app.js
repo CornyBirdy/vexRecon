@@ -677,7 +677,10 @@ const TABS = [
   ['event', '<svg viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>', 'Event'],
   ['matches', '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="3"/><path d="M12 6v12M8 12h.01M16 12h.01"/></svg>', 'Matches'],
   ['scout', '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/></svg>', 'Scout'],
-  ['pick', '<svg viewBox="0 0 24 24"><path d="M7 4h10v4a5 5 0 0 1-10 0zM7 6H4v1a3 3 0 0 0 3 3M17 6h3v1a3 3 0 0 1-3 3M12 13v4M8 21h8M10 17h4"/></svg>', 'Picklist']];
+  ['pick', '<svg viewBox="0 0 24 24"><path d="M7 4h10v4a5 5 0 0 1-10 0zM7 6H4v1a3 3 0 0 0 3 3M17 6h3v1a3 3 0 0 1-3 3M12 13v4M8 21h8M10 17h4"/></svg>', 'Picklist'],
+  // Auto Scout (testing): its own file, auto.js, kept apart from the scouting above. Switch it off there (ON).
+  ...(window.AUTO && AUTO.on ? [['auto', AUTO.icon, 'Auto']] : [])];
+if (!TABS.some(t => t[0] === tab)) tab = 'event';
 
 const tabsFor = () => spec ? TABS.filter(t => t[0] === 'event' || t[0] === 'matches') : TABS; // a spectator has no scouting or picklist
 let dragging = false;
@@ -689,7 +692,7 @@ const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 // one soft curve for everything that moves (the same as --ease in tokens.css): starts gently, most of the way there by half time, no overshoot
 const EASE = 'cubic-bezier(0.3, 0.3, 0.1, 1)';
 let lastView = '', modalShown = false, justOpened = null, seenNotes = null, renderedAt = 0, tq = '';
-const viewKey = () => [ev, tab, tab === 'event' ? tv : '', tab === 'matches' ? mf : '', tab === 'scout' ? sf : '', tab === 'scout' && draft ? draft.id : '', name ? 1 : 0].join('|');
+const viewKey = () => [ev, tab, tab === 'event' ? tv : '', tab === 'matches' ? mf : '', tab === 'scout' ? sf : '', tab === 'scout' && draft ? draft.id : '', name ? 1 : 0, tab === 'auto' && window.AUTO ? AUTO.key() : ''].join('|');
 function flipCapture() { const m = new Map(); document.querySelectorAll('#app [data-flip]').forEach(e => m.set(e.dataset.flip, e.getBoundingClientRect().top)); return m }
 function flipPlay(m) {
   if (reduced()) return;
@@ -832,7 +835,7 @@ function render() {
     }
   }
   const bx = same && $('#app .brk') ? $('#app .brk').scrollLeft : null; // the bracket scrolls sideways on its own: a live update must not throw it back to the first round
-  $('#app').innerHTML = ({ event: vEvent, matches: vMatches, scout: vScout, pick: vPick })[tab]();
+  $('#app').innerHTML = ({ event: vEvent, matches: vMatches, scout: vScout, pick: vPick, auto: () => window.AUTO ? AUTO.view() : empty('Auto Scout didn’t load. Reload Recon.') })[tab]();
   brkPlace(bx);
   scrollTo({ top: keepScroll ? y : 0, behavior: 'instant' });
   if (keepScroll && !reduced()) { // a shorter page: glide up to its bottom instead of snapping
@@ -2522,7 +2525,7 @@ document.addEventListener('click', e => {
   else if (a === 'copycode') copyText(code).then(() => toast('Team code copied'), () => toast('Couldn’t copy – tap Show and copy it by hand'));
   else if (a === 'logout') {
     const n = outbox.length, unsent = n ? n + (n === 1 ? ' change hasn’t' : ' changes haven’t') + ' been sent yet and will be lost. ' : '';
-    ask('Log out of this device?', unsent + 'To get back in you need the team number and the team code (' + code + '). Make sure you have the code saved before you log out.', 'Log out').then(ok => { if (!ok) return; pushForget(team, code); seenJobs = null; lsJ('seenJobs', null); code = ''; ls('code', ''); spec = false; ls('spec', ''); outbox = []; lsJ('outbox', []); lsJ('cache', null); for (const k of COLS) S[k] = []; lastV = -1; loaded = false; rkShown = ''; RK = null; EB.list = null; schedule(); render(); setStatus() })
+    ask('Log out of this device?', unsent + 'To get back in you need the team number and the team code (' + code + '). Make sure you have the code saved before you log out.', 'Log out').then(ok => { if (!ok) return; pushForget(team, code); if (window.AUTO) AUTO.forget(); seenJobs = null; lsJ('seenJobs', null); code = ''; ls('code', ''); spec = false; ls('spec', ''); outbox = []; lsJ('outbox', []); lsJ('cache', null); for (const k of COLS) S[k] = []; lastV = -1; loaded = false; rkShown = ''; RK = null; EB.list = null; schedule(); render(); setStatus() })
   }
   else if (a === 'ebscope') { EB.scope = b.dataset.v; EB.msg = ''; EB.f.when = ''; clearTimeout(ebT); ebLoad(); render() }
   else if (a === 'ebfopen') {
@@ -2739,6 +2742,7 @@ const navLayers = () => {
   const l = [];
   if (signedIn() && tab !== 'event') l.push(() => { flushDraft(); const o = TABS.findIndex(t => t[0] === tab); tab = 'event'; ls('tab', tab); navAnim = o > 0 ? 'back' : ''; render(); scrollTo({ top: 0, behavior: 'instant' }) });
   if (signedIn() && tab === 'scout' && scTeam) l.push(() => { flushDraft(); scTeam = ''; draft = null; navAnim = 'back'; render() });
+  if (signedIn() && !spec && window.AUTO) l.push(...AUTO.layers()); // pages opened inside the Auto tab, and the Auto Scout station
   if (mTeam && !$('#modal').classList.contains('closing')) l.push(closeModal);
   if (menuEl) l.push(() => closeMenu());
   const d = $('#dlg'); if (d && !d.classList.contains('closing')) l.push(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
