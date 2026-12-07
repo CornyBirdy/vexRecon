@@ -168,6 +168,7 @@ body.out .evbar { display: none; }
 .seg button { position: relative; z-index: 1; }
 .segpill { position: absolute; z-index: 0; top: 4px; bottom: 4px; left: 0; width: 0; border-radius: var(--r-sm); background: var(--card); box-shadow: 0 0 0 1px var(--hair); pointer-events: none; }
 .seg.pilled button.on { background: transparent; box-shadow: none; }
+.seg.snap button { transition: none !important; } /* set by segPlace while a new bar takes its first look */
 .welcome.swap .hero *, .welcome.swap > .seg, .welcome.swap > .card { animation: none !important; }
 
 /* picklist: the other rows slide aside while you drag */

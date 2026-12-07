@@ -24,7 +24,9 @@ let mTeam = null, scTeam = '', draft = null, open = {}, dirty = false, loaded = 
 
 const cfg = () => S.config.find(c => c.id === 'main') || {};
 const evObj = () => S.events.find(e => e.id === ev);
-const teams = () => S.teams.filter(t => t.eventId === ev).sort((a, b) => a.number.localeCompare(b.number, undefined, { numeric: true }));
+// one shared collator: localeCompare with options builds a new one for every comparison, which made sorting the team list cost ~14 ms a redraw on a phone
+const numCmp = new Intl.Collator(undefined, { numeric: true }).compare;
+const teams = () => S.teams.filter(t => t.eventId === ev).sort((a, b) => numCmp(a.number, b.number));
 const matches = () => S.matches.filter(m => m.eventId === ev).sort((a, b) => (a.order || 0) - (b.order || 0));
 const notes = (k, ref, sec) => S.notes.filter(n => n.eventId === ev && n.kind === k && (ref === undefined || n.ref === ref) && (sec === undefined || n.sec === sec)).sort((a, b) => b.ts - a.ts);
 const tName = n => { const t = teams().find(t => t.number === n); return t ? t.name : '' };
@@ -168,7 +170,7 @@ function skillOf(n, scope) {
 }
 function skillRows(scope, by) {
   const rows = teams().map(t => { const k = skillOf(t.number, scope); return { team: t.number, ...(k || { d: null, p: null, c: null, a: null }), miss: scope === 'season' && (!k || k.c == null) && stMiss(t.number) } });
-  rows.sort((a, b) => (b[by] ?? -1) - (a[by] ?? -1) || (b.c ?? -1) - (a.c ?? -1) || a.team.localeCompare(b.team, undefined, { numeric: true }));
+  rows.sort((a, b) => (b[by] ?? -1) - (a[by] ?? -1) || (b.c ?? -1) - (a.c ?? -1) || numCmp(a.team, b.team));
   return rows;
 }
 const fmt = v => has(v) ? (Math.round(v * 10) / 10).toString() : '–';
@@ -690,7 +692,9 @@ const ENTER = ['enter', 'enter-fwd', 'enter-back', 'enter-up'];
 // the enter class is dropped once the page has arrived, so later redraws (a new note, a sync) don't replay it
 function replay(el, c) { if (el.id === 'app') { ENTER.forEach(k => el.classList.remove(k)); clearTimeout(enterT); enterT = setTimeout(() => ENTER.forEach(k => el.classList.remove(k)), 1000) } el.classList.remove(c); void el.offsetWidth; el.classList.add(c) }
 let navAnim = '';
-const lastCounts = {};
+// Numbers count up the first time they're shown and when they actually change, not every time you come back to the tab
+// (each number remembers the last value shown, across tab switches).
+const lastCounts = {}, shownViews = new Set();
 function countUp() {
   document.querySelectorAll('#app [data-count]').forEach(el => {
     const to = +el.dataset.count, ck = el.dataset.ck, from = ck in lastCounts ? lastCounts[ck] : 0; lastCounts[ck] = to;
@@ -747,7 +751,10 @@ function segPlace(snap, ghost) {
     const bs = segBtns(s), i = bs.findIndex(b => b.classList.contains('on')), b = bs[i];
     if (!b || !b.offsetWidth) return; // folded away: placed when it opens
     let p = s.querySelector(':scope > .segpill'); if (!p) { p = document.createElement('i'); p.className = 'segpill'; s.appendChild(p) }
-    const l = b.offsetLeft, w = b.offsetWidth; p.style.width = w + 'px'; p.style.transform = `translateX(${l}px)`; s.classList.add('pilled');
+    // a freshly drawn bar takes its pill look at once: letting the buttons' colour transition run here repainted the whole page
+    // for a fifth of a second on every tab switch, right while the new page was sliding in
+    const first = !s.classList.contains('pilled'); if (first) s.classList.add('pilled', 'snap');
+    const l = b.offsetLeft, w = b.offsetWidth; p.style.width = w + 'px'; p.style.transform = `translateX(${l}px)`; if (first) s.classList.remove('snap');
     const from = snap && snap[s.dataset.seg]; if (!from || from.i === i || reduced()) return;
     p.animate([{ width: from.w + 'px', transform: `translateX(${from.l}px)` }, { width: w + 'px', transform: `translateX(${l}px)` }], { duration: 440, easing: EASE });
     if (!SEG_SLIDE.has(s.dataset.seg)) return;
@@ -762,7 +769,7 @@ function render() {
   const out = !signedIn() || wbusy; // while a sign-in is being checked the code is already set, but we keep showing the welcome screen (drawing the app for a moment made the card blink)
   document.body.classList.toggle('out', out);
   // the welcome entrance animation only plays the first time it appears, not on every re-render (it made the card blink out and fade back in)
-  if (out) { $('#nav').innerHTML = ''; const sb = segSnap(), shown = !!$('#app .welcome'); $('#app').innerHTML = loginHTML(); $('#evname').textContent = 'Welcome'; $('#evbar').innerHTML = ''; if (sb.wmode || shown) $('#app .welcome')?.classList.add('swap'); segPlace(sb); lastView = ''; return }
+  if (out) { $('#nav').innerHTML = ''; const sb = segSnap(), shown = !!$('#app .welcome'); $('#app').innerHTML = loginHTML(); $('#evname').textContent = 'Welcome'; $('#evbar').innerHTML = ''; if (sb.wmode || shown) $('#app .welcome')?.classList.add('swap'); segPlace(sb); lastView = ''; shownViews.clear(); for (const k in lastCounts) delete lastCounts[k]; return }
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || menuFor) { dirty = true; return }
   dirty = false;
   US = norm(team);
@@ -799,13 +806,14 @@ function render() {
     document.body.style.minHeight = ''; const max = Math.max(0, document.documentElement.scrollHeight - innerHeight);
     if (y > max + 2) { document.body.style.minHeight = oldH + 'px'; scrollTo({ top: y, behavior: 'instant' }); easeScroll(max) } else pinScroll(y);
   }
-  if (same) flipPlay(before); else if (lastView && !reduced() && navAnim !== 'seg') replay($('#app'), 'enter' + (navAnim ? '-' + navAnim : ''));
+  // A page you've already seen this session comes back as it was: its cards don't fly in again (only a first visit plays the entrance).
+  if (same) flipPlay(before); else if (shownViews.has(key)) ENTER.forEach(k => $('#app').classList.remove(k)); else if (lastView && !reduced() && navAnim !== 'seg') replay($('#app'), 'enter' + (navAnim ? '-' + navAnim : ''));
+  shownViews.add(key);
   if (ghost && !ghost.dataset.seg) { const dir = navAnim === 'fwd' ? 1 : -1, d = slideDist(appRect.width); ghostGo(ghost, dir, d); slideIn($('#app'), dir, d) }
   navAnim = '';
   segPlace(sb, ghost); segClicked = null;
   if (keepScroll && !reduced()) { void document.documentElement.scrollHeight; if (Math.abs(scrollY - y) > 1) scrollTo({ top: y, behavior: 'instant' }) }
   if (ghost && ghost.dataset.seg && !ghost.getAnimations().length) ghost.remove();
-  if (!same) for (const k in lastCounts) delete lastCounts[k];
   if (justOpened && !reduced()) { const mx = $('#app .mx.reveal'); if (mx) growFold(mx, true) }
   lastView = key; justOpened = null; countUp();
   const md = $('#modal');
