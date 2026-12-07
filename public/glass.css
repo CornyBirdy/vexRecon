@@ -466,3 +466,15 @@ button.tile.btn b{font:700 22px/1.15 var(--font)}
 .trels{display:grid;gap:var(--s-2);margin:var(--s-2) 0}
 .trel{display:flex;align-items:center;gap:var(--s-3);font-size:13.5px}.trel>span{flex:none;min-width:7.5em;color:var(--ink-muted);font-weight:600}.trel>div{display:flex;flex-wrap:wrap;gap:4px}.trel .chip{margin:0}
 .chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:var(--s-2)}.chips .chip{margin:0}
+/* the event's current match in the match list: a tag on its card, or a line where it falls between the cards shown. Static (no pulse). */
+.nowtag{display:inline-flex;align-items:center;gap:6px;font:700 12px/1 var(--font);padding:5px 9px;border-radius:var(--r-pill);background:var(--field);color:var(--ink);box-shadow:inset 0 0 0 1px var(--hairline)}
+.nowtag i,.nowline i{width:7px;height:7px;border-radius:50%;background:var(--ink-muted);flex:none}
+.mcard.now.onfield .nowtag{background:var(--success-soft);color:var(--success);box-shadow:none}
+.mcard.now.onfield .nowtag i,.nowline.onfield i{background:var(--success)}
+.mcard.now{outline:1.5px solid var(--ink-muted);outline-offset:-1.5px}
+.mcard.now.onfield{outline-color:var(--success)}
+.nowline{display:flex;align-items:center;gap:var(--s-3);margin:var(--s-2) var(--s-1);font-size:13px;color:var(--ink-muted)}
+.nowline::before,.nowline::after{content:"";flex:1;height:1px;background:var(--hairline)}
+.nowline span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.nowline b{color:var(--ink)}
+.nowline.onfield span{color:var(--success)}

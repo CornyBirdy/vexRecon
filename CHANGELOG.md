@@ -6,6 +6,17 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+### Added
+- **The match list marks where the event is up to.** The match on the field now gets a green "On the field" tag (or "Up next" between matches). When that match isn't in the list you're looking at (for example in Our matches), a line shows where it falls between your matches. Current match jumps to it.
+
+### Changed
+- **Removed the Next match button.** The marker in the list does its job, and Current match is still there.
+
+### Fixed
+- **The bracket no longer jumps back to the round of 16 while you scroll it sideways.** Every live update redrew the bracket and threw it back to the first round. It now keeps its place, and opens at the round being played.
+- **Finals times were wrong.** VEX Events gives elimination matches no scheduled time, and Recon showed that blank time as 9:30 am (midnight UTC on 1 Jan 1970 in Adelaide). Elimination matches now show when they started, an estimated time once the eliminations are under way (from the gap between matches so far), or "Time not set yet".
+- **Finals in the match list said the field twice** (for example "IFI · IFI") when there was no time.
+
 ## [1.13.0] - 2026-12-07: Next match, smoother Event tab, bracket colours
 
 ### Added

@@ -64,7 +64,27 @@ function whenOf(m) {
 // Target time, and when the match really started if VEX Events says (matches run late). Green = on time, amber a few minutes late, red well late.
 const lateMin = m => { const a = new Date(m.sched), b = new Date(m.ran); return m.sched && m.ran && !isNaN(a) && !isNaN(b) ? Math.round((b - a) / 60000) : null };
 const lateCls = n => n == null ? '' : n <= 2 ? 'ok' : n < 10 ? 'late' : 'vlate';
-const tOf = t => { const d = new Date(t); return isNaN(d) ? '' : fmtT(d) };
+const tOf = t => { if (!t) return ''; const d = new Date(t); return isNaN(d) ? '' : fmtT(d) }; // no time is no time (new Date(null) is 1 Jan 1970, which read as 9:30 am in Adelaide)
+// Elimination matches have no scheduled time in VEX Events (only qualifications do): they run one after another as the bracket fills.
+// Estimate when one that hasn't started will play: the last elimination start, plus the usual gap between elimination starts for
+// each match still ahead of it in the queue (never earlier than now). Nothing until the eliminations have actually started.
+function elimEta(m) {
+  if (m.sched || m.ran || scored(m) || ![3, 4, 5, 6].includes(m.round)) return null;
+  const el = matches().filter(x => [3, 4, 5, 6].includes(x.round)), t = x => Date.parse(x.ran) || 0;
+  const st = el.filter(t).sort((a, b) => t(a) - t(b)); if (!st.length) return null;
+  const gaps = st.slice(1).map((x, i) => (t(x) - t(st[i])) / 60000).filter(g => g > 1 && g < 30).sort((a, b) => a - b);
+  const gap = Math.min(12, Math.max(3, gaps.length ? gaps[gaps.length >> 1] : 6)) * 60000;
+  const queue = el.filter(x => !x.ran && !scored(x)), k = queue.indexOf(m); if (k < 0) return null;
+  return new Date(Math.max(t(st[st.length - 1]) + gap, Date.now()) + k * gap);
+}
+// The event's "you are here": the match on the field now (the latest to start, with no score yet) or, between matches, the next one to play.
+function curMatch(all) {
+  all = all || matches(); const t = m => Date.parse(m.ran) || 0;
+  const last = all.filter(t).sort((a, b) => t(b) - t(a))[0];
+  if (last && !scored(last) && Date.now() - t(last) < 20 * 60000) return { m: last, live: true }; // an unscored match from long ago is stale, not live
+  const from = last ? all.indexOf(last) : -1, nx = all.find((m, i) => i > from && !m.ran && !scored(m));
+  return nx ? { m: nx, live: false } : null;
+}
 // How far behind the schedule the event is running: the delay of the latest match that has started.
 const behindMin = () => { const st = matches().filter(m => m.ran && m.sched).sort((a, b) => (b.order || 0) - (a.order || 0))[0]; const n = st ? lateMin(st) : null; return n != null && n >= 3 ? n : 0 };
 const IC_CLOCK = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>';
@@ -74,10 +94,12 @@ const miRow = (ico, html, cls_) => `<div class="mi ${cls_ || 'mut'}">${ico}<span
 function whenRow(m, extra) {
   const w = whenOf(m);
   const f = String(m.field || '').trim(), field = f ? (/^\d+$/.test(f) ? 'Field ' + f : f) : '';
-  const n = lateMin(m); let stat = '';
+  const n = lateMin(m); let stat = '', at = w && w !== field ? w.split(' · ')[0] : ''; // whenOf is "time · field", or just the field when there's no time
   if (n != null) stat = miRow('<i class="dot" aria-hidden="true"></i>', `Started ${esc(tOf(m.ran))} · ${n <= 0 ? 'on time' : '+' + n + ' min'}`, 'wact ' + lateCls(n)); // started: how late it really was
-  else { const bh = scored(m) ? 0 : behindMin(); if (bh && m.sched) stat = miRow('<i class="dot" aria-hidden="true"></i>', `Expect about ${esc(tOf(new Date(new Date(m.sched).getTime() + bh * 60000)))} · ${bh} min behind`, 'wact late') }
-  const rows = (w ? miRow(IC_CLOCK, esc([w.split(' · ')[0], field].filter(Boolean).join(' · '))) : '') + stat + (extra || '');
+  else if (!m.sched && m.ran) { stat = miRow('<i class="dot" aria-hidden="true"></i>', `Started ${esc(tOf(m.ran))}`, 'wact ok'); at = '' } // eliminations have no schedule to be late against
+  else if (!m.sched) { const eta = elimEta(m); if (eta) at = 'About ' + fmtT(eta) + ' (estimate)'; else if ([3, 4, 5, 6].includes(m.round) && !scored(m)) at = 'Time not set yet' }
+  else { const bh = scored(m) ? 0 : behindMin(); if (bh) stat = miRow('<i class="dot" aria-hidden="true"></i>', `Expect about ${esc(tOf(new Date(new Date(m.sched).getTime() + bh * 60000)))} · ${bh} min behind`, 'wact late') }
+  const rows = (at || field ? miRow(IC_CLOCK, esc([at, field].filter(Boolean).join(' · '))) : '') + stat + (extra || '');
   return rows ? `<div class="minfo">${rows}</div>` : '';
 }
 // Scouting entries: one per scout per team ("general"), plus optionally one per scout per match watched.
@@ -809,7 +831,9 @@ function render() {
       if (sibs.length) { const r0 = sibs[0].getBoundingClientRect(); ghost = ghostMake(sibs, { left: r0.left, top: r0.top, width: r0.width }, appRect); ghost.dataset.seg = segClicked }
     }
   }
+  const bx = same && $('#app .brk') ? $('#app .brk').scrollLeft : null; // the bracket scrolls sideways on its own: a live update must not throw it back to the first round
   $('#app').innerHTML = ({ event: vEvent, matches: vMatches, scout: vScout, pick: vPick })[tab]();
+  brkPlace(bx);
   scrollTo({ top: keepScroll ? y : 0, behavior: 'instant' });
   if (keepScroll && !reduced()) { // a shorter page: glide up to its bottom instead of snapping
     document.body.style.minHeight = ''; const max = Math.max(0, document.documentElement.scrollHeight - innerHeight);
@@ -900,7 +924,6 @@ const nameChips = () => NAMES.map(n => `<button class="chip ${name === n ? 'on' 
 const empty = msg => `<p class="mut empty">${msg}</p>`;
 
 const IC_REFRESH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.2L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.5 4.2l1.5-1.7M20 20v-4.5h-4.5"/></svg>';
-const IC_NEXT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l7 7-7 7M13 5l7 7-7 7"/></svg>';
 const IC_NOW = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg>';
 const IC_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
 const IC_OUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
@@ -1872,6 +1895,14 @@ function brkLines() {
   wrap.insertAdjacentHTML('afterbegin', `<svg class="bkl" width="${wrap.scrollWidth}" height="${wrap.scrollHeight}" aria-hidden="true">${out}</svg>`);
 }
 window.addEventListener('resize', () => requestAnimationFrame(brkLines));
+// After a redraw the bracket keeps its sideways scroll. Opened fresh, it starts at the round being played (the first with a matchup
+// still undecided), so the matches that matter now are on screen instead of a finished round of 16.
+function brkPlace(x) {
+  const w = $('#app .brk'); if (!w) return;
+  if (x != null) { w.scrollLeft = x; return }
+  const col = [...w.querySelectorAll('.bcol')].find(c => c.querySelector('.bs[data-won="0"]:not(.tbd)'));
+  if (col && col !== w.querySelector(".bcol")) w.scrollLeft = col.offsetLeft; // where scroll snapping lines a column up too
+}
 function vBracket() {
   const all = elimMatches(); if (!all.length) return '';
   const present = BRK_ROUNDS.filter(([r]) => all.some(m => m.round === r)), first = present[0][0];
@@ -1891,7 +1922,7 @@ function vBracket() {
     const sa = multi ? sr.wa : sr.pts[0].done ? sr.pts[0].a : '', sb = multi ? sr.wb : sr.pts[0].done ? sr.pts[0].b : '';
     const lm = sr.ms[sr.ms.length - 1], aRed = sameTeams(lm.red, sr.A), ca = aRed ? 'red' : 'blue', cb = aRed ? 'blue' : 'red'; // alliance colour in the latest match of the series
     const live = !sr.won && sr.ms.some(m => m.ran) ? 'In progress' : sr.won ? 'Done' : 'Up next';
-    const mm = sr.pts.map(x => `${esc(x.m.label)} ${x.done ? `<b>${x.a}–${x.b}</b>` : x.m.ran ? 'in progress' : tOf(x.m.sched) ? 'at ' + esc(tOf(x.m.sched)) : 'to play'}`).join(' · ');
+    const mm = sr.pts.map(x => `${esc(x.m.label)} ${x.done ? `<b>${x.a}–${x.b}</b>` : x.m.ran ? 'started ' + esc(tOf(x.m.ran)) : tOf(x.m.sched) ? 'at ' + esc(tOf(x.m.sched)) : (eta => eta ? 'about ' + esc(fmtT(eta)) : 'time not set yet')(elimEta(x.m))}`).join(' · ');
     return `<div class="bs ${mine ? 'mine' : ''}" data-r="${r}" data-k="${k}" data-prev="${prev ? prev[0] : ''}" data-won="${sr.won ? 1 : 0}"><div class="bst"><b>${title}</b><span class="mut">${live}</span></div>
       <div class="ba ${ca} ${sr.won === 'A' ? 'w' : ''}"><span class="bc">${ca === 'red' ? 'Red' : 'Blue'}</span><span class="bt">${teamChips(sr.A)}</span><b class="bsc">${sa}${sr.won === 'A' ? '<i class="sr"> (won)</i>' : ''}</b></div>
       <div class="ba ${cb} ${sr.won === 'B' ? 'w' : ''}"><span class="bc">${cb === 'red' ? 'Red' : 'Blue'}</span><span class="bt">${teamChips(sr.B)}</span><b class="bsc">${sb}${sr.won === 'B' ? '<i class="sr"> (won)</i>' : ''}</b></div>
@@ -1912,22 +1943,26 @@ function vMatches() {
   const finals = elimMatches().length ? ser5() : null;
   let h = `<section class="panel">${recStat(all.filter(m => side(m)))}</section>` +
     segBar([['ours', spec ? US : 'Our matches'], ['all', 'All matches'], ['team', 'By team']], mf, 'mfilter') +
-    `<div class="mtools ${hasElim ? 'two' : ''}">${hasElim ? `<button class="bnote" data-act="bkopen">${IC_RANK}<span><b>${finals && finals.winner ? 'Finals are over' : 'Finals bracket is out'}</b></span><i aria-hidden="true">›</i></button>` : ''}<span class="mbtns">${list.length ? `<button class="chip nowb" data-act="mnow">${IC_NOW}Current match</button><button class="chip nowb" data-act="mnext">${IC_NEXT}Next match</button>` : ''}<button class="chip ${mnames ? 'on' : ''}" data-act="mnames" aria-pressed="${mnames}">Team names</button></span></div>`;
+    `<div class="mtools ${hasElim ? 'two' : ''}">${hasElim ? `<button class="bnote" data-act="bkopen">${IC_RANK}<span><b>${finals && finals.winner ? 'Finals are over' : 'Finals bracket is out'}</b></span><i aria-hidden="true">›</i></button>` : ''}<span class="mbtns">${list.length ? `<button class="chip nowb" data-act="mnow">${IC_NOW}Current match</button>` : ''}<button class="chip ${mnames ? 'on' : ''}" data-act="mnames" aria-pressed="${mnames}">Team names</button></span></div>`;
   let tw = 0, tl = 0, tt = 0;
   if (mf === 'team') {
     h += `<div class="card mteam">${dd('mft', mfT, [['', 'Pick a team…'], ...teams().map(t => [t.number, t.number + ' · ' + t.name])], { value: mfT, label: 'Team to show matches for' })}</div>`;
     list.forEach(m => { if (!scored(m) || !(m.red.includes(mfT) || m.blue.includes(mfT))) return; const r = resFor(m, mfT); r === 'w' ? tw++ : r === 'l' ? tl++ : tt++ });
     if (mfT) h += `<p class="mut meta">${list.length} ${list.length === 1 ? 'match' : 'matches'} for <b>${esc(mfT)}</b>${tw + tl + tt ? ` · ${tw}W ${tl}L${tt ? ' ' + tt + 'T' : ''} so far` : ''}</p>`;
   }
-  h += list.map(m => {
+  // Where the event is up to: the match on the field now (or next up) is marked on its card, or by a line where it falls in this list.
+  const cm = list.length ? curMatch(all) : null, cmAt = cm ? list.findIndex(m => (m.order || 0) >= (cm.m.order || 0)) : -1;
+  const cmLine = cm ? `<div class="nowline ${cm.live ? 'onfield' : ''}" role="note"><span><i aria-hidden="true"></i>${cm.live ? 'On the field now' : 'Up next'}: <b>${esc(cm.m.label)}</b>${cm.m.field ? ' · ' + esc(/^\d+$/.test(cm.m.field) ? 'Field ' + cm.m.field : cm.m.field) : ''}</span></div>` : '';
+  h += list.map((m, i) => {
+    const isNow = cm && cm.m === m, pre = cm && i === cmAt && !isNow ? cmLine : '';
     const s = side(m), o = !spec && open[m.id], ps = mf === 'team' ? (m.red.includes(mfT) ? 'red' : 'blue') : s, ours = mf !== 'all' && !!ps; // Our matches: our alliance is always the left column, and the score reads us–them
     const sides = [['r', 'Red alliance', m.red, 'red'], ['b', 'Blue alliance', m.blue, 'blue']]; if (ours && ps === 'blue') sides.reverse();
     const rel = mf === 'team' ? miRow(IC_PEOPLE, `<b>${esc(mfT)}</b> with ${m[ps].filter(x => x !== mfT).map(esc).join(', ') || '–'} <span aria-hidden="true">·</span> against ${m[ps === 'red' ? 'blue' : 'red'].map(esc).join(', ')}`) : '';
-    return `<div class="card mcard ${s ? 'us' : ''}"><div class="mhead" ${spec ? '' : 'data-act="mopen" role="button" aria-expanded="' + !!o + '"'} data-id="${m.id}"><span class="num">${esc(m.label)}</span><span class="grow"></span>${JUMPER_ON && (vodAt(evNow, m) || (jump && (m.ran || scored(m)))) ? `<button type="button" class="mvid" data-act="jump" data-id="${esc(m.id)}" aria-label="Watch ${esc(m.label)} in the livestream">${IC_PLAY}Watch</button>` : ''}${spec ? '' : `<span class="chev ${o ? 'up' : ''}" aria-hidden="true">›</span>`}</div>
+    return `${pre}<div class="card mcard ${s ? 'us' : ''} ${isNow ? 'now' + (cm.live ? ' onfield' : '') : ''}"><div class="mhead" ${spec ? '' : 'data-act="mopen" role="button" aria-expanded="' + !!o + '"'} data-id="${m.id}"><span class="num">${esc(m.label)}</span>${isNow ? `<span class="nowtag"><i aria-hidden="true"></i>${cm.live ? 'On the field' : 'Up next'}</span>` : ''}<span class="grow"></span>${JUMPER_ON && (vodAt(evNow, m) || (jump && (m.ran || scored(m)))) ? `<button type="button" class="mvid" data-act="jump" data-id="${esc(m.id)}" aria-label="Watch ${esc(m.label)} in the livestream">${IC_PLAY}Watch</button>` : ''}${spec ? '' : `<span class="chev ${o ? 'up' : ''}" aria-hidden="true">›</span>`}</div>
     ${whenRow(m, rel)}<div class="vs">${sides.map(([c, l, arr, col]) => sideBox(m, c, l, arr, col, !ours && s === col)).join('')}</div>
     ${o ? `<div class="mx ${justOpened === m.id ? 'reveal' : ''}">` + (s ? `<h3>Strategy</h3>${noteBox('match', m.id, 'strat', 'Our strategy for this match…')}<h3>Our alliance</h3>${noteBox('match', m.id, 'ally', 'What our partner said / their plan…')}<h3>Opposition</h3>${noteBox('match', m.id, 'opp', 'Weaknesses, tendencies…')}`
         : `<h3>Notes</h3>${noteBox('match', m.id, 'gen', 'What happened in this match…')}`) + `<div class="foot"><button class="d" data-act="clearmatch" data-id="${m.id}">Clear all notes for this match</button><button class="d" data-act="delmatch" data-id="${m.id}">Delete match</button></div></div>` : ''}</div>`
-  }).join('') || empty(mf === 'all' ? 'No matches yet.' : mf === 'team' ? (mfT ? 'No matches for ' + mfT + ' yet.' : 'Pick a team to see who they play with and against.') : (spec ? 'No matches for ' + US + ' yet.' : 'No matches with us yet.'));
+  }).join('') + (cm && cmAt < 0 ? cmLine : '') || empty(mf === 'all' ? 'No matches yet.' : mf === 'team' ? (mfT ? 'No matches for ' + mfT + ' yet.' : 'Pick a team to see who they play with and against.') : (spec ? 'No matches for ' + US + ' yet.' : 'No matches with us yet.'));
   if (spec) return h;
   h += `<details class="card" id="d-addmatch" ${det('d-addmatch', !all.length)}><summary><h2>Add a match manually</h2></summary><div class="row"><input id="m_l" placeholder="Label e.g. Q12"><input id="m_o" type="number" inputmode="numeric" placeholder="Match number (for sorting)"></div>
   <h3>Red alliance</h3><div class="row"><input id="m_r1" data-combo="teams" autocomplete="off" placeholder="Team"><input id="m_r2" data-combo="teams" autocomplete="off" placeholder="Team"></div>
@@ -2576,10 +2611,10 @@ document.addEventListener('click', e => {
   else if (a === 'tsfind') { const t = norm(($('#tsin') || {}).value); if (t) tsFind(t, t === TS.team && !!TS.evs.length); else { TS.err = 'Type a team number first.'; tsPaint() } }
   else if (a === 'tsgo') tsGo(b.dataset.sku, b.dataset.mid);
   else if (a === 'tsout' || a === 'wext') openOut(b.dataset.u);
-  else if (a === 'mnow' || a === 'mnext') { // scroll to the match being played now (or the next one up) / the next one not started, as seen in the list on screen
-    const all = matches(), ord = m => m.order || 0, inList = new Set([...document.querySelectorAll('#app .mhead[data-id]')].map(c => c.dataset.id)), seen = m => inList.has(m.id);
-    const cur = a === 'mnow' ? (all.filter(m => m.ran && !scored(m)).sort((x, y) => ord(x) - ord(y))[0] || all.find(m => !scored(m)) || all[all.length - 1])
-      : (all.find(m => seen(m) && !m.ran && !scored(m)) || all.filter(seen).pop());
+  else if (a === 'mnow') { // scroll to the match being played now (or the next one up): the card or line marked in the list
+    const all = matches(), ord = m => m.order || 0, mk = $('#app .mcard.now') || $('#app .nowline');
+    if (mk) { scrollFlash(mk); return }
+    const cur = (curMatch(all) || {}).m || all.find(m => !scored(m)) || all[all.length - 1];
     const cards = [...document.querySelectorAll('#app .mhead[data-id]')], byId = id => all.find(m => m.id === id);
     const hit = cur && (cards.find(c => c.dataset.id === cur.id) || cards.find(c => { const m = byId(c.dataset.id); return m && ord(m) >= ord(cur) }) || cards[cards.length - 1]);
     if (hit) scrollFlash(hit.closest('.card'))
