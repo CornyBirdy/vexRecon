@@ -6,7 +6,11 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+### Added
+- **Next match button on the Matches tab.** Next to Current match, it jumps to the next match that has not started yet (in Our matches, our next match; in All matches and By team, the next one in that list).
+
 ### Fixed
+- **The jump buttons now highlight the card after the scroll finishes.** The highlight used to start on a timer, so on a long smooth scroll it could play before the card arrived. It now waits until the scroll has stopped.
 - **The Event tab no longer replays everything each time you go back to it.** The rank and wins numbers used to count up from zero and the dot charts flew in again on every tab switch. Now a page you've already opened comes back as it was: numbers only count when they actually change, and the cards only animate the first time you open the page.
 - **Switching to the Event tab is smoother on phones.** Sorting the team list (done on every redraw) was made about three times faster, and the page no longer repaints for a fifth of a second while the new tab slides in. In a 4x slowed-down test, the rendering work in the second after tapping Event fell from about 310 ms to about 140 ms (and from about 475 ms to about 255 ms at 6x).
 
