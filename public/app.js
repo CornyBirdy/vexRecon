@@ -1884,11 +1884,12 @@ function vBracket() {
     }
     const multi = sr.ms.length > 1, mine = sr.A.includes(US) || sr.B.includes(US);
     const sa = multi ? sr.wa : sr.pts[0].done ? sr.pts[0].a : '', sb = multi ? sr.wb : sr.pts[0].done ? sr.pts[0].b : '';
+    const lm = sr.ms[sr.ms.length - 1], aRed = sameTeams(lm.red, sr.A), ca = aRed ? 'red' : 'blue', cb = aRed ? 'blue' : 'red'; // alliance colour in the latest match of the series
     const live = !sr.won && sr.ms.some(m => m.ran) ? 'In progress' : sr.won ? 'Done' : 'Up next';
     const mm = sr.pts.map(x => `${esc(x.m.label)} ${x.done ? `<b>${x.a}–${x.b}</b>` : x.m.ran ? 'in progress' : tOf(x.m.sched) ? 'at ' + esc(tOf(x.m.sched)) : 'to play'}`).join(' · ');
     return `<div class="bs ${mine ? 'mine' : ''}" data-r="${r}" data-k="${k}" data-prev="${prev ? prev[0] : ''}" data-won="${sr.won ? 1 : 0}"><div class="bst"><b>${title}</b><span class="mut">${live}</span></div>
-      <div class="ba ${sr.won === 'A' ? 'w' : ''}"><span class="bt">${teamChips(sr.A)}</span><b class="bsc">${sa}${sr.won === 'A' ? '<i class="sr"> (won)</i>' : ''}</b></div>
-      <div class="ba ${sr.won === 'B' ? 'w' : ''}"><span class="bt">${teamChips(sr.B)}</span><b class="bsc">${sb}${sr.won === 'B' ? '<i class="sr"> (won)</i>' : ''}</b></div>
+      <div class="ba ${ca} ${sr.won === 'A' ? 'w' : ''}"><span class="bc">${ca === 'red' ? 'Red' : 'Blue'}</span><span class="bt">${teamChips(sr.A)}</span><b class="bsc">${sa}${sr.won === 'A' ? '<i class="sr"> (won)</i>' : ''}</b></div>
+      <div class="ba ${cb} ${sr.won === 'B' ? 'w' : ''}"><span class="bc">${cb === 'red' ? 'Red' : 'Blue'}</span><span class="bt">${teamChips(sr.B)}</span><b class="bsc">${sb}${sr.won === 'B' ? '<i class="sr"> (won)</i>' : ''}</b></div>
       <div class="bmm mut">${mm}</div></div>`;
   };
   const per = r => { const i = cols.findIndex(c => c[0] === r); return Math.max(1, slots / Math.pow(2, i)) };
