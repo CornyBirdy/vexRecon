@@ -187,8 +187,8 @@ header:after { display: none; }
 .tap:hover { border-color: var(--border-ctl); }
 .seg.pilled button.on, .seg button.on { box-shadow: none; }
 nav button.on svg { transform: none; }
-.flash { animation: flashFade 1.1s ease-out; }
-@keyframes flashFade { 0% { background-color: var(--a-soft); } 100% { background-color: transparent; } }
+.flash { animation: flashFade 1.4s ease-out; outline: 2px solid transparent; outline-offset: -2px; }
+@keyframes flashFade { 0% { background-color: var(--a-soft); outline-color: var(--a); } 100% { background-color: transparent; outline-color: transparent; } }
 /* signature: the viewfinder corners of the Recon mark, on the rank card only */
 .homehero::before, .homehero::after { content: ""; position: absolute; width: 14px; height: 14px; border: 2px solid var(--a); opacity: .75; pointer-events: none; }
 .homehero::before { top: 14px; right: 14px; border-width: 2px 2px 0 0; border-radius: 0 4px 0 0; }
