@@ -920,13 +920,6 @@ export async function onRequest(ctx) {
 
     const body = req.method === "POST" ? await req.json() : {};
 
-    // Auto Scout (testing): Claude watches the livestream. Its own module and its own rows ("<store>/auto"), loaded only when asked for,
-    // so nothing here changes for the rest of the app. Spectators never get this far (see the list above).
-    if (path.startsWith("/auto/")) {
-      const { autoScout } = await import("../../lib/autoscout.js");
-      return autoScout({ path, body, env, db, rec, store, json });
-    }
-
     if (path === "/streams") { // one team's streams across its events: { team } lists the events, { team, sku } gives one event's matches
       const number = tid(body.team);
       if (!TEAM_NUM.test(number)) return json({ error: "That doesn't look like a VEX team number (e.g. 52111A)" }, 400);
@@ -1029,10 +1022,10 @@ export async function onRequest(ctx) {
       const del = db.prepare("DELETE FROM docs WHERE collection = ?1 AND json_extract(json, '$.eventId') = ?2");
       const res = await db.batch([
         store.drop("events/" + eid),
-        ...["teams", "matches", "notes", "rankings", "stats", "photos", "auto"].map((c) => del.bind(rec.store + "/" + c, eid)),
-        ...["_mh_", "_imp_", "_rk_", "_stl_", "_wc_", "_rem_", "_vd_", "_av_"].map((p) => store.drop(p + eid)),
+        ...["teams", "matches", "notes", "rankings", "stats", "photos"].map((c) => del.bind(rec.store + "/" + c, eid)),
+        ...["_mh_", "_imp_", "_rk_", "_stl_", "_wc_", "_rem_", "_vd_"].map((p) => store.drop(p + eid)),
       ]);
-      const deleted = res.slice(0, 8).reduce((n, r) => n + ((r.meta && r.meta.changes) || 0), 0);
+      const deleted = res.slice(0, 7).reduce((n, r) => n + ((r.meta && r.meta.changes) || 0), 0);
       await bump();
       return json({ ok: true, deleted });
     }

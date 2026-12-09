@@ -14,8 +14,5 @@
   },
   "license": "UNLICENSED",
   "author": "Invictus 52111A",
-  "description": "Recon: scouting for VEX V5 teams. Made by Invictus 52111A.",
-  "dependencies": {
-    "@anthropic-ai/sdk": "^1.17.0"
-  }
+  "description": "Recon: scouting for VEX V5 teams. Made by Invictus 52111A."
 }

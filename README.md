@@ -55,12 +55,6 @@ can reset the code (see Admin).
 - **Scouting jobs and order**: anyone on the team can ask a teammate (or anyone) to scout a team, from the Scout tab (**Assign a team**) or a team's page (**Assign to a scout**, **Scout ASAP**), with an optional note. The Scout tab shows each scout **Your scouting order**: ASAP jobs first, then the teams in our upcoming matches (soonest match first; in one match our partner before the opposition), then other jobs. Teams someone already scouted, or that another scout has as a job or dibs, are left out of your order. A job clears when its scout saves a scouting entry for that team (or taps Done). **Team scouting jobs** lists every open job. Jobs for you also show as a badge on the Scout tab and a card on the Event home. Scouts are identified by the name picked on each phone (Team settings → Scouts), so two people using the same name share jobs.
 - **Notifications** (Team settings → Notifications, per device): a notification for a new job or ASAP request, and a heads-up about 10 minutes before a team in your order plays. With the VAPID keys set (see below) they come as Web Push even when Recon is closed; without them, or where push isn't available, they show inside the app. On iPhone and iPad push only works once Recon is added to the Home Screen (iOS 16.4 or later). Heads-ups for assigned teams are pushed by the server; the rest of your order only reminds you while Recon is open.
 - **Livestream and match jumping**: when an event is streamed, the Event home has a **Watch livestream** button beside your name. It opens the stream in Recon with a **Find a match** search by team number or match number; for YouTube streams Recon jumps to the exact moment of any played match (or tap **Watch** on a match); Vimeo, Twitch and YouTube channels play in Recon too, from the live point. **Team streams** (Event → More) lists every livestream of a team this season. Needs the optional `YOUTUBE_KEY` below for automatic jumping.
-- **Auto Scout** (testing, the **Auto** tab; `ON` in `public/auto.js`): Claude watches the event's YouTube livestream and writes
-  down what each robot did in each match (robot, autonomous, driver control, end of match, contact with other robots, problems),
-  then keeps a written report on every team it has watched (with strengths, weaknesses and what to watch for). Facts and plain
-  writing only: no ratings, grades or numbers out of ten. It's kept apart from the team's own scouting: its data lives in its
-  own `auto` collection, never touches notes, scouting, the picklist or `/state`, and spectators can't see it. See
-  [Auto Scout](#auto-scout-testing) below.
 - **Picklist**: drag or use the arrows; rank and OPR shown on each row. Alliance requests live here too, with an **Add to picklist** button.
 - **Live and offline**: teammates' changes show up within seconds; with no signal, changes are kept on the phone
   and sent when it's back (the header shows `Offline · 3 unsaved`).
@@ -100,9 +94,6 @@ Needs Node.js and a free Cloudflare account.
 | `ROBOTEVENTS_KEY` | VEX Events API key (secret). Needed to import events and to check team numbers at sign-up. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Optional, secret. Turn on push notifications (see below). Without them notifications only show while Recon is open. |
 | `YOUTUBE_KEY` | Optional, secret. A free YouTube Data API v3 key. Lets Recon work out where each match is in a YouTube stream and jump to it. Without it streams still play in Recon, but from the live point instead of the match. |
-| `ANTHROPIC_API_KEY` | Optional, secret. An Anthropic API key (console.anthropic.com). Turns on Auto Scout; each match it watches is billed to this key. |
-| `AUTO_DAILY_LIMIT` | Optional. The most matches each team can send to Auto Scout in a day (default 300), to cap spending. |
-| `AUTO_MODEL` | Optional. The Claude model Auto Scout uses (default `claude-opus-5-5`). |
 | `VAPID_SUBJECT` | Optional. Contact for the push services, `https://…` or `mailto:…` (default `https://vexrecon.pages.dev`). |
 | `ADMIN_CODE` | Optional, secret. Lets the owner reset or remove a team (see below). |
 | `TEAM_CODE` | Only for the original single-team install: the old Invictus code. The first time 52111A signs in with it, 52111A is set up as a team (its data space is `scout`). Can be removed afterwards. |
@@ -129,31 +120,6 @@ so a secret added on its own does nothing until the next deploy (Deployments →
 To check: Team settings → Notifications says whether the server can send push and why not, and **Send a test** sends a real push
 to that phone through the server.
 
-### Auto Scout (testing)
-Claude reads pictures, not video, so one **computer** does the watching: open Recon in Chrome or Edge on a laptop at the
-event (or at home), go to **Auto → Run** and press **Start**. The browser asks what to share: pick **This tab**. Recon then
-plays each played match of the stream in its own player (at 2x by default), takes 12 to 24 pictures through the match (more
-in the 15-second autonomous), crops them to the player and sends them to the server, which asks Claude to write the match up
-for all four teams, then rebuilds those four teams' reports. It works through the played matches oldest first, then waits for
-new ones. Keep the tab in front (other windows on top are fine) and the computer plugged in; it pauses when the tab is hidden.
-Two computers can run it at once: each claims a match before watching it. Phones can't share their screen with a web page,
-so they only read the results (Auto → Teams and Matches).
-
-It needs the event's stream to be a YouTube stream Recon can skip in (the same as **Watch** on a match: `YOUTUBE_KEY` set),
-and the `ANTHROPIC_API_KEY` secret. Each match is one request with the pictures (about 700 tokens each, so roughly 13,000 tokens
-in at 16 pictures, plus Claude's write-up) and one shorter text request for the reports. `AUTO_DAILY_LIMIT` caps it per team.
-Requests use structured output (so the write-ups always have the same parts), adaptive thinking and server-side fallbacks.
-
-**Teaching it** (Auto → Teach, and a team's page): a **game guide** for the season (field, game pieces, scoring), **how to spot**
-a team's robot on the stream, and **corrections** to anything it got wrong. All three go into every request, and corrections
-win over Auto Scout's own notes. **Download training data** gives a JSON file with everything it was taught and wrote, at every
-event, including the video and the second each match starts at, so the frames can be found again. **Start this event over**
-deletes the write-ups for one event (the teaching stays).
-
-The pictures go to Anthropic to be read and aren't stored by Recon; nothing from the team's own scouting is sent. The server
-code is `lib/autoscout.js` (loaded only for `/api/auto/*`); the tab is `public/auto.js`. It uses the npm package
-`@anthropic-ai/sdk`, so run `npm install` before `npm run deploy` (Cloudflare's Git builds install it from `package.json`).
-
 ### Admin
 If someone sets up a team number that isn't theirs, or a team has lost both its code and its recovery key, give it a new code
 or remove it. Easiest: on the welcome screen or About, tap the Invictus logo 11 times. A dialog asks for the admin code and a
@@ -179,7 +145,6 @@ Needs Node.js. Create `.dev.vars` in this folder:
 ROBOTEVENTS_KEY=your-key
 ADMIN_CODE=anything
 ```
-(Add `ANTHROPIC_API_KEY=…` to try Auto Scout.)
 Then:
 ```
 npm install

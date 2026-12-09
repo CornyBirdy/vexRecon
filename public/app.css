@@ -450,36 +450,3 @@ button.pb{display:inline-flex;align-items:center;gap:6px}button.pb svg{width:15p
 .strow .slink{grid-column:1 / -1;width:100%}.strow .slab{min-width:0;width:100%}
 .strow .sdel{padding:0;min-width:44px}.strow .sdel svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
 .strow input[aria-invalid=true]{border-color:var(--danger)}
-/* Auto Scout (testing, auto.js) */
-.auhead h2{display:flex;align-items:center;gap:var(--s-2);margin:var(--s-2) 0 var(--s-1)}.auhead p{margin:0}
-.aul{overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.aun2{white-space:nowrap;font-variant-numeric:tabular-nums}
-.trow.auoff{cursor:default}.trow.auoff:hover{background:none}
-.trow .wteams{flex:none;font-size:13.5px}
-button.link.aun{font:inherit;font-weight:700;padding:0;min-height:0}
-.auhl{font-weight:600;margin:var(--s-3) 0 var(--s-1)}
-.autext{margin:0 0 var(--s-2);white-space:pre-wrap;word-break:break-word}
-.aulist{margin:0;padding-left:1.2em}.aulist li{margin:0 0 var(--s-1)}
-.auh3{margin:var(--s-5) 0 var(--s-1)}
-.aumd>summary{display:flex;align-items:center;gap:var(--s-2);flex-wrap:wrap}.aumd>summary .grow{flex:1;min-width:160px;font-size:14px;color:var(--ink-muted)}.aumd>summary .num{min-width:44px}
-.aumd>summary:after{margin-left:auto}
-.aumd.red{box-shadow:inset 3px 0 0 var(--alliance-red)}.aumd.blue{box-shadow:inset 3px 0 0 var(--alliance-blue)}
-.audl{margin:var(--s-2) 0 0}.audl dt{font-size:13.5px;font-weight:600;color:var(--ink-muted);margin-top:var(--s-2)}.audl dd{margin:0;white-space:pre-wrap;word-break:break-word}
-.pill.aulikely{background:var(--info-soft);color:var(--info)}.pill.auunsure{background:var(--warning-soft);color:var(--warning)}
-.aum{border-top:1px solid var(--hairline);margin-top:var(--s-3);padding:var(--s-3) 0 0 var(--s-3);box-shadow:inset 3px 0 0 var(--alliance-red)}.aum.blue{box-shadow:inset 3px 0 0 var(--alliance-blue)}
-.aumh{display:flex;align-items:center;gap:var(--s-2)}.aumh .num{font-size:17px}
-.auwarn{background:var(--warning-soft);color:var(--ink);border-radius:var(--r-sm);padding:var(--s-2) var(--s-3);margin:var(--s-2) 0}
-.aufix{margin-top:var(--s-3)}.aufix textarea{margin-top:var(--s-1)}
-.auchk{list-style:none;margin:var(--s-3) 0;padding:0}.auchk li{display:flex;gap:var(--s-2);padding:var(--s-1) 0}.auchk li>span{flex:none;width:1.2em;font-weight:700;text-align:center}
-.auchk li.ok>span{color:var(--success)}.auchk li.no>span{color:var(--danger)}
-.aubody>.card:first-child,.aubody>.hint:first-child{margin-top:0}
-/* the station: the player Auto Scout takes its pictures of, over the whole app while it runs */
-#austation{position:fixed;inset:0;z-index:14;overflow:auto;background:var(--ground);padding:calc(12px + env(safe-area-inset-top,0px)) var(--s-4) var(--s-6)}
-.aust-in{max-width:1024px;margin:0 auto}
-.austage{position:relative;width:100%;aspect-ratio:16/9;background:var(--video-bg);border-radius:var(--r-sm);overflow:hidden;margin:var(--s-3) 0}
-.austage iframe{position:absolute;inset:0;width:100%;height:100%;border:0}.aushield{position:absolute;inset:0}
-.austat{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-3);justify-content:space-between;margin-bottom:var(--s-2)}
-.aubar{height:6px;border-radius:var(--r-pill);background:var(--surface-track);overflow:hidden}.aubar i{display:block;height:100%;background:var(--accent);transition:width var(--dur-2) var(--ease)}
-.aulog{list-style:none;margin:var(--s-3) 0 0;padding:0}.aulog li{display:flex;gap:var(--s-3);border-top:1px solid var(--hairline);padding:var(--s-2) 0}.aulog .num{min-width:48px}
-.aulog li.ok>span:last-child{color:var(--success)}.aulog li.bad>span:last-child{color:var(--danger)}.aulog li.warn>span:last-child{color:var(--warning)}
-body.austa{overflow:hidden}

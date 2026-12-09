@@ -6,16 +6,6 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
-### Added
-- **Auto Scout (testing).** A new **Auto** tab where Claude watches the event's livestream and writes up every team, in words
-  rather than ratings: what the robot is, what it does in autonomous and driver control, how it ends the match, how it handles
-  other robots and what went wrong. **Teams** shows a report on each team that updates after every match it plays, with
-  strengths, weaknesses and what to watch for; **Matches** shows the write-up of each match with a Watch button.
-  A computer running Chrome or Edge does the watching (**Run → Start**, share This tab); every phone sees the results.
-  **Teach** holds a game guide for the season, how to spot each robot and corrections to anything it got wrong, which it uses
-  from the next match, and a download of everything as training data. It's kept apart from your own scouting: nothing in it
-  changes your notes, scouting entries or picklist, and spectators can't see it. Needs the `ANTHROPIC_API_KEY` secret on the server.
-
 ## [1.14.0] - 2026-12-07: Team names on the bracket, current match marker, bracket fixes
 
 ### Added
