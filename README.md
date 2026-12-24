@@ -121,12 +121,18 @@ To check: Team settings → Notifications says whether the server can send push 
 to that phone through the server.
 
 ### Auto Scout (optional)
-Our laptops watch each match, write the notes and cut the robot videos; Recon only receives and shows them (`/api/auto/*`, signed in
-with the team code, never shown to spectators). Nothing in Recon is used to do the scouting. The notes need no setup. The videos (about
-0.45 MB each) go in the main database up to 300 per team. For whole events give them D1 databases of their own, which are part of the
-free plan (no payment card; when one is full it refuses more, it never charges): Cloudflare dashboard → Storage & databases → D1 →
-Create, names `vexrecon-clips1` to `vexrecon-clips5` (about 800 videos each; the free plan allows 10 databases and 5 GB in total). Then
-add one block per database to `wrangler.toml`, with the ID shown on its page, and deploy. Recon makes the table itself.
+Our laptops watch each match and write the notes; Recon only receives and shows them (`/api/auto/*`, signed in with the team code, never
+shown to spectators). Nothing in Recon is used to do the scouting. It needs no setup.
+
+**Match clips play in the stream's own player**: Recon keeps which video it is and the second each moment starts, not the video. YouTube
+works during the event and after it. VEX TV's player (boxcast.tv) can only start at a given second once that day's stream has ended, so
+until then the laptops send small video files (about 0.45 MB each), for the teams we meet soonest first and then the newest, up to 290
+at a time in the main database, and take them off again once the stream can show them.
+
+To hold more of those files at once, give them D1 databases of their own (optional; part of the free plan, no payment card; when one is
+full it refuses more, it never charges): Cloudflare dashboard → Storage & databases → D1 → Create, for example `vexrecon-clips1` (about
+800 videos each; the free plan allows 10 databases and 5 GB in total). Then add one block per database to `wrangler.toml`, with the ID
+shown on its page, and deploy. Recon makes the table itself.
 
 ```toml
 [[d1_databases]]

@@ -6,6 +6,11 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-24: Match clips play from the livestream
+
+### Changed
+- **Match clips now play from the livestream itself.** Tap a clip and the stream's own player opens at that moment, with a line saying which robot to watch (alliance, start wall and what it looks like). Nothing has to be uploaded or stored for it. On VEX TV this works once that day's stream has ended; until then the newest clips, and those of the teams we meet next, are short video files as before.
+
 ## [1.15.0] - 2026-12-24: Auto Scout notes, clips and briefs, match lists open at the current match
 
 ### Added

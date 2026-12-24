@@ -86,3 +86,19 @@ test("without video databases clips still go in the main one", async () => {
   assert.deepEqual(await t.send(1), { s: 200, ok: true });
   assert.equal(await (await t.get(1)).text(), clip(1));
 });
+
+test("videos the stream can play itself are taken off again, and make room", async () => {
+  for (const extra of [{}, { CLIPS1: d1(), CLIPS2: d1() }]) {
+    const t = await setup(extra), n = () => Object.values(extra).reduce((a, d) => a + d.count(), 0);
+    for (let i = 0; i < 12; i++) await t.send(i, SKU, clip(i, 2));
+    await t.send(50, "RE-V5RC-26-2", clip(50, 2));
+    const h = async (o) => (await fn.autoHave({ sku: SKU, ...o }, t.env, t.DB, rec)).json();
+    assert.equal((await h({ ids: [id(1)] })).room, extra.CLIPS1 ? null : 290);
+    await h({ ids: [...Array(10).keys()].map(id).concat(id(50)), drop: true }); // id 50 belongs to another event: stays
+    assert.deepEqual((await h({ ids: [...Array(12).keys()].map(id) })).have.sort(), [id(10), id(11)].sort());
+    if (extra.CLIPS1) assert.equal(n(), 3);
+    assert.equal((await t.get(1)).status, 404);
+    assert.equal(await (await t.get(11)).text(), clip(11, 2));
+    assert.equal((await t.get(50, "ev10")).status, 200);
+  }
+});

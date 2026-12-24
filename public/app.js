@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const norm = s => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
 const slug = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const APP = { name: 'Recon', version: '1.15.0' };
+const APP = { name: 'Recon', version: '1.16.0' };
 // Signed in as one team: its number is "us" everywhere. Scout names are the team's own list (Team settings).
 let US = '', NAMES = [];
 const COLS = ['events', 'teams', 'matches', 'notes', 'config', 'rankings', 'stats'];
@@ -978,6 +978,9 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
   <div class="foot"><span class="grow"></span><button class="d" data-act="logout">Log out</button></div></details>`;
 // What's new, in plain words (the full history is CHANGELOG.md). Newest first; add a line here when something users will notice changes.
 const CHANGES = [
+  ['1.16.0', [
+    'Auto Scout clips open in the livestream’s own player at the right moment, and say which robot to watch. While a VEX TV stream is still live, they are short videos instead.',
+  ]],
   ['1.15.0', [
     'Match lists open at the match being played, with a Back to top button that floats above the tab bar.',
     'Auto Scout, for teams that run it on their own laptops: notes, robot clips and match briefs show up on team pages and in opened matches.',
@@ -1523,19 +1526,27 @@ const clipNote = () => CP.auto || S.notes.find(n => n.id === CP.id && n.kind ===
 function clipOpen(id) { CP = { id, back: mTeam && mTeam !== ':clip' ? mTeam : null, h: '' }; mTeam = ':clip'; render() }
 function clipInfo(n) {
   if (!n) return `<div class="card"><p class="mut">This clip was deleted.</p></div>`;
-  return `<div class="card clipinfo"><h2><span class="num">${esc(n.ref)}</span> ${esc(tName(n.ref))}</h2><p>${esc(n.label || 'Clip')}</p><p class="mut">${clipMeta(n)}</p>
+  return `<div class="card clipinfo"><h2><span class="num">${esc(n.ref)}</span> ${esc(tName(n.ref))}</h2><p>${esc(n.label || 'Clip')}</p>${n.auto ? clipWatch(n) : ''}<p class="mut">${clipMeta(n)}</p>
   <div class="foot"><button type="button" class="pb" data-act="clipagain">Replay clip</button>${n.v ? '<button type="button" data-act="clipyt">Open on YouTube</button>' : ''}${n.auto ? '' : '<button type="button" class="d" data-act="clipdel">Delete clip</button>'}</div></div>`;
+}
+// VEX TV (BoxCast) is played by its own embed, which starts at a given second once that day's stream has ended. A page can't drive it, so it plays on after the clip.
+const vexTv = (ch, at) => `https://boxcast.tv/view-embed/${encodeURIComponent(ch)}?autoplay=1&startTime=${Math.max(1, Math.floor(at))}`;
+const clipMount = (box, n) => vpMount(box, n.ch ? { src: vexTv(n.ch, n.s), title: 'Clip' } : { v: n.v, at: n.s, end: n.e, title: 'Clip' });
+function clipWatch(n) { // which robot to watch: the stream shows the whole field
+  const [c, w] = String(n.q || '').split('-'), a = auDoc('t_' + auId(n.ref)), k = a && (a.notes || []).find(x => x.m === n.matchLabel);
+  return n.f || !w ? '' : `<p><b class="${c === 'Red' ? 'cred' : 'cblue'}">Watch ${esc(n.ref)}</b>: ${esc(c.toLowerCase())}, started ${esc(w)} wall${k && k.d ? '. ' + esc(k.d) : ''}</p>${n.ch ? `<p class="mut">The clip is the first ${Math.round(n.len)} seconds. The stream keeps playing after it.</p>` : ''}`;
 }
 function clipPaint() {
   const mb = $('#mbody'), n = clipNote(); let box = $('#cplay');
   if (!box) {
     mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Clip</h2><div class="mut" id="clsub"></div></div><button data-act="close">Close</button></div><div class="wplay" id="cplay"></div><div id="cinfo"></div>`;
-    box = $('#cplay'); if (n && n.f) auVideo(box, n); else if (n) vpMount(box, { v: n.v, at: n.s, end: n.e, title: 'Clip' });
+    box = $('#cplay'); if (n && n.f) auVideo(box, n); else if (n) clipMount(box, n);
   }
   const h = clipInfo(n) + (n ? n.id : ''), ci = $('#cinfo'); if (CP.h !== h) { CP.h = h; ci.innerHTML = clipInfo(n); $('#clsub').textContent = n && n.auto ? 'Match ' + n.matchLabel : n ? (n.matchLabel ? 'Match ' + n.matchLabel + ' · ' : '') + hms(n.s) + '–' + hms(n.e) : '' }
 }
 function clipPlayAgain() {
   const fv = document.querySelector('#cplay video'); if (fv && CP.auto) { fv.currentTime = 0; fv.play().catch(() => {}); return }
+  if (CP.auto && CP.auto.ch) { clipMount($('#cplay'), CP.auto); return }
   const n = clipNote(), vp = document.querySelector('#cplay .vp'), P = vp && vp._p && vp._p(); if (!n || !P) return;
   vp._stopAt = n.e; P.seekTo(n.s, true); P.playVideo(); if (vp._show) vp._show();
 }
@@ -1580,7 +1591,7 @@ function auMd(t) { // the notes use headings, bullets and **bold**, nothing else
 }
 const auClipsOf = num => { const d = auDoc('t_' + auId(num)); return (d && d.clips) || [] };
 function auClipRow(c, key, withTeam) {
-  AUC[key] = { auto: true, kind: 'clip', id: key, ref: c.t, f: c.id, len: c.len, label: c.x.charAt(0).toUpperCase() + c.x.slice(1), matchLabel: c.m, by: 'Auto Scout' };
+  AUC[key] = { auto: true, kind: 'clip', id: key, ref: c.t, f: c.v || c.ch ? '' : c.id, v: c.v || '', ch: c.ch || '', s: c.at || 0, e: (c.at || 0) + c.len, q: c.q || '', len: c.len, label: c.x.charAt(0).toUpperCase() + c.x.slice(1), matchLabel: c.m, by: 'Auto Scout' };
   const k = AU_KINDS.find(x => x[0] === c.k) || ['', 'Clip'];
   return `<div class="clip"><button type="button" class="clipgo" data-act="auclip" data-id="${esc(key)}" aria-label="Play clip: ${esc(c.x)}, match ${esc(c.m)}"><span class="ci">${IC_PLAY}</span><span class="grow"><b>${esc(AUC[key].label)}</b><span class="mut">${withTeam ? esc(c.t) + ' · ' : ''}Match ${esc(c.m)} · ${esc(k[1].replace(/s$/, ''))} · ${Math.round(c.len)} s</span></span></button></div>`;
 }

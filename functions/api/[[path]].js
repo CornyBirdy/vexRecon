@@ -474,8 +474,10 @@ async function autoDocs(path, body, db, rec, store) {
   return json({ ok: true, eventId: eid, saved: docs.length });
 }
 const autoEvent = (db, rec, sku) => db.prepare("SELECT id FROM docs WHERE collection = ?1 AND json_extract(json, '$.sku') = ?2").bind(rec.store + "/events", sku).first("id");
-// Robot clips: small video files our laptops cut out of each match (about 0.45 MB). They live in D1 databases of their own, bound as
-// CLIPS1 to CLIPS9 (free, no payment card; about 800 clips in each 500 MB database), so videos can never fill up Recon's main database.
+// Robot clips normally play in the stream's own player: the notes carry the video and the second each moment starts, nothing is stored here.
+// While a VEX TV stream is still live its player can't jump to a time. Until then the laptops send small video files (about 0.45 MB), most
+// useful first, and take them off again afterwards. Those can live in D1 databases of their own, bound as CLIPS1 to CLIPS9 (free, no
+// payment card; about 800 clips in each 500 MB database), so videos can never fill up Recon's main database.
 // An R2 bucket bound as MEDIA is used instead when there is one. With neither, up to CLIPS_D1 clips per team go in the main database.
 // Kept as base64 text: D1 hands raw bytes over as a list of numbers, too slow for the free plan. Private to the team, like everything here.
 const CLIP_ID = /^[a-f0-9]{16}$/, CLIP_BYTES = 1400000, CLIPS_D1 = 300, clipKey = (rec, eid, id) => rec.store + "/" + eid + "/" + id + ".mp4";
@@ -504,12 +506,22 @@ async function clipsPurge(env, rec, eid) { // an event's videos, some at a time 
     catch (e) { if (!/no such table/i.test(String(e))) throw e; }
   }));
 }
+async function clipsDrop(env, db, rec, eid, ids) { // videos the laptops don't need here any more (the stream's own player shows them now)
+  const q = ids.map((_, i) => "?" + (i + 1)).join(","), rows = ids.map((i) => clipRow(rec, eid, i));
+  await Promise.all(clipDbs(env).map(async (n) => {
+    try { await env["CLIPS" + n].prepare(`DELETE FROM clips WHERE k IN (${q})`).bind(...rows).run(); } catch (e) { if (!/no such table/i.test(String(e))) throw e; }
+  }));
+  if (env.MEDIA) await env.MEDIA.delete(ids.map((i) => clipKey(rec, eid, i)));
+  await db.prepare(`DELETE FROM docs WHERE collection = ?${ids.length + 1} AND id IN (${q})`).bind(...ids.map((i) => eid + "~" + i), rec.store + "/clips").run();
+}
 async function autoHave(body, env, db, rec) { // which of these clips are already here, and how to send the others
   const ids = (Array.isArray(body.ids) ? body.ids : []).slice(0, 80).map(String), eid = await autoEvent(db, rec, String(body.sku || "").toUpperCase());
   if (!eid) return json({ error: "Add the event in Recon first (Event tab), then send again." }, 404);
   if (!ids.length || !ids.every((i) => CLIP_ID.test(i))) return json({ error: "Bad request" }, 400);
+  const lots = env.MEDIA || clipDbs(env).length > 0;
+  if (body.drop) { await clipsDrop(env, db, rec, eid, ids); return json({ ok: true }); }
   const { results } = await db.prepare(`SELECT id FROM docs WHERE collection = ?1 AND id IN (${ids.map((_, i) => "?" + (i + 2)).join(",")})`).bind(rec.store + "/clips", ...ids.map((i) => eid + "~" + i)).all();
-  return json({ ok: true, store: env.MEDIA ? "r2" : "d1", have: results.map((r) => r.id.split("~")[1]) });
+  return json({ ok: true, store: env.MEDIA ? "r2" : "d1", room: lots ? null : CLIPS_D1 - 10, have: results.map((r) => r.id.split("~")[1]) });
 }
 async function autoClip(req, env, rec, store) {
   const id = req.headers.get("x-clip") || "", put = req.method === "POST", col = rec.store + "/clips", db = store.db;
