@@ -120,6 +120,24 @@ so a secret added on its own does nothing until the next deploy (Deployments →
 To check: Team settings → Notifications says whether the server can send push and why not, and **Send a test** sends a real push
 to that phone through the server.
 
+### Auto Scout (optional)
+Our laptops watch each match, write the notes and cut the robot videos; Recon only receives and shows them (`/api/auto/*`, signed in
+with the team code, never shown to spectators). Nothing in Recon is used to do the scouting. The notes need no setup. The videos (about
+0.45 MB each) go in the main database up to 300 per team. For whole events give them D1 databases of their own, which are part of the
+free plan (no payment card; when one is full it refuses more, it never charges): Cloudflare dashboard → Storage & databases → D1 →
+Create, names `vexrecon-clips1` to `vexrecon-clips5` (about 800 videos each; the free plan allows 10 databases and 5 GB in total). Then
+add one block per database to `wrangler.toml`, with the ID shown on its page, and deploy. Recon makes the table itself.
+
+```toml
+[[d1_databases]]
+binding = "CLIPS1"
+database_name = "vexrecon-clips1"
+database_id = "…"
+```
+
+More can be added later (up to `CLIPS9`); don't renumber or remove one that holds videos. An R2 bucket bound as `MEDIA` is used instead
+if there is one. Deleting an event in Recon deletes its notes and videos too.
+
 ### Admin
 If someone sets up a team number that isn't theirs, or a team has lost both its code and its recovery key, give it a new code
 or remove it. Easiest: on the welcome screen or About, tap the Invictus logo 11 times. A dialog asks for the admin code and a

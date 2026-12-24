@@ -482,3 +482,8 @@ button.tile.btn b{font:700 22px/1.15 var(--font)}
 /* bracket: Team names button and names under the numbers */
 .bkhead{display:flex;align-items:center;justify-content:space-between;gap:var(--s-2)}.bkhead h2{margin:0}.bkhead .chip{margin:0}
 .ba .bt .chip.mc{width:auto;min-width:0;max-width:100%}
+/* Back to top: floats above the tab bar once a match list is scrolled down */
+#totop{position:fixed;right:max(var(--s-3),calc(50vw - 280px));bottom:calc(92px + env(safe-area-inset-bottom,0px));z-index:4;display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 var(--s-4);border:1px solid var(--hair);border-radius:var(--r-pill);background:var(--surface);color:var(--ink);font:700 14px/1 var(--font);box-shadow:var(--shadow-float);opacity:0;visibility:hidden;transform:translateY(8px);transition:opacity var(--dur-2) var(--ease),transform var(--dur-2) var(--ease),visibility var(--dur-2)}
+#totop.on{opacity:1;visibility:visible;transform:none}
+#totop svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+@media (prefers-reduced-motion:reduce){#totop{transform:none;transition:none}}

@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const norm = s => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
 const slug = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const APP = { name: 'Recon', version: '1.14.0' };
+const APP = { name: 'Recon', version: '1.15.0' };
 // Signed in as one team: its number is "us" everywhere. Scout names are the team's own list (Team settings).
 let US = '', NAMES = [];
 const COLS = ['events', 'teams', 'matches', 'notes', 'config', 'rankings', 'stats'];
@@ -429,6 +429,7 @@ async function poll() {
   try {
     if (outbox.length) await flush(); else if (pq.length) phFlush();
     const d = await api('/version'); online = true;
+    if ((d.av || 0) !== auV) { auV = d.av || 0; auStale() }
     if (d.v !== lastV) await pull(); else { lastSync = Date.now(); setStatus(); checkAlerts() }
   } catch (e) { if (e instanceof NetErr) { online = false; setStatus() } }
   finally { polling = false }
@@ -655,7 +656,7 @@ function useTeam(t, info) {
 }
 
 // A tap on a notification opens Recon on the Scout tab (?tab=scout on a fresh start, a message from the service worker otherwise).
-const goTab = t => { if (!signedIn() || spec || !TABS.some(x => x[0] === t)) return; flushDraft(); mTeam = null; tab = t; ls('tab', tab); if (t === 'scout') { scTeam = ''; draft = null } render(); scrollTo({ top: 0, behavior: 'instant' }) };
+const goTab = t => { if (!signedIn() || spec || !TABS.some(x => x[0] === t)) return; flushDraft(); mTeam = null; tab = t; ls('tab', tab); if (t === 'scout') { scTeam = ''; draft = null } render(); if (t === 'matches') openNow(); else scrollTo({ top: 0, behavior: 'instant' }) };
 if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'open') { goTab(new URL(e.data.url || '/', location.href).searchParams.get('tab') || 'scout'); if (signedIn()) pull() } });
 async function init() {
   const qt = new URLSearchParams(location.search).get('tab');
@@ -664,8 +665,8 @@ async function init() {
   if (code && !team) { team = '52111A'; ls('team', team); ls('lastTeam', team) }
   const c = lsJ('cache');
   if (signedIn() && c && c.S) { for (const k of COLS) S[k] = c.S[k] || []; for (const o of outbox) applyOp(o); lastSync = c.t || 0; loaded = true; if (!ev && S.events.length) ev = S.events[0].id }
-  render(); setStatus();
-  if (signedIn()) { await flush(); await pull(); schedule(); syncRE() }
+  render(); setStatus(); openNow(); const n = touches;
+  if (signedIn()) { await flush(); await pull(); if (n === touches) openNow(); schedule(); syncRE() } // the saved list may be old: go to the newest place, unless you have already started scrolling
 }
 
 // ---------- views ----------
@@ -738,6 +739,22 @@ function scrollFlash(card) {
   card.scrollIntoView({ behavior: 'smooth', block: 'center' });
   // already in place: nothing scrolls, so just flash
 }
+// Opening a match list takes you straight to where the event is up to (the card or line marked in the list); the Back to top button goes the other way.
+// Live updates never call this, so the list stays where you left it. slide: wait for the content to finish sliding across, then scroll there.
+let touches = 0;
+['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(ev => addEventListener(ev, () => { touches++ }, { passive: true }));
+function openNow(slide) {
+  if (!signedIn() || tab !== 'matches' || mf === 'bracket') return;
+  const mk = $('#app .mcard.now') || $('#app .nowline'), first = $('#app .mcard'), far = mk && first && mk !== first && mk.nextElementSibling !== first; // the event is still at its first match: the top is the right place
+  if (slide) { const n = touches; if (far) setTimeout(() => { const m = $('#app .mcard.now') || $('#app .nowline'); if (n === touches && m && tab === 'matches') scrollFlash(m) }, reduced() ? 0 : SLIDE_MS + 100); return }
+  stopScroll();
+  if (!far) { scrollTo({ top: 0, behavior: 'instant' }); return }
+  const go = () => mk.scrollIntoView({ block: 'center', behavior: 'instant' }), n = touches;
+  document.body.classList.add('mscroll'); go(); // measure every card first, or the jump lands on the wrong one
+  requestAnimationFrame(() => requestAnimationFrame(() => { document.body.classList.remove('mscroll'); if (n === touches && mk.isConnected) go() }));
+}
+const topBtn = () => { const b = $('#totop'); if (b) b.classList.toggle('on', signedIn() && tab === 'matches' && mf !== 'bracket' && scrollY > 500) };
+addEventListener('scroll', topBtn, { passive: true });
 function flash(el) { if (!el || reduced()) return; el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash') }
 const fresh = n => seenNotes && !seenNotes.has(n.id) ? 'fresh' : '';
 
@@ -800,7 +817,7 @@ function render() {
   const out = !signedIn() || wbusy; // while a sign-in is being checked the code is already set, but we keep showing the welcome screen (drawing the app for a moment made the card blink)
   document.body.classList.toggle('out', out);
   // the welcome entrance animation only plays the first time it appears, not on every re-render (it made the card blink out and fade back in)
-  if (out) { $('#nav').innerHTML = ''; const sb = segSnap(), shown = !!$('#app .welcome'); $('#app').innerHTML = loginHTML(); $('#evname').textContent = 'Welcome'; $('#evbar').innerHTML = ''; if (sb.wmode || shown) $('#app .welcome')?.classList.add('swap'); segPlace(sb); lastView = ''; shownViews.clear(); for (const k in lastCounts) delete lastCounts[k]; return }
+  if (out) { topBtn(); $('#nav').innerHTML = ''; const sb = segSnap(), shown = !!$('#app .welcome'); $('#app').innerHTML = loginHTML(); $('#evname').textContent = 'Welcome'; $('#evbar').innerHTML = ''; if (sb.wmode || shown) $('#app .welcome')?.classList.add('swap'); segPlace(sb); lastView = ''; shownViews.clear(); for (const k in lastCounts) delete lastCounts[k]; return }
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || menuFor) { dirty = true; return }
   dirty = false;
   US = norm(team);
@@ -848,7 +865,7 @@ function render() {
   if (keepScroll && !reduced()) { void document.documentElement.scrollHeight; if (Math.abs(scrollY - y) > 1) scrollTo({ top: y, behavior: 'instant' }) }
   if (ghost && ghost.dataset.seg && !ghost.getAnimations().length) ghost.remove();
   if (justOpened && !reduced()) { const mx = $('#app .mx.reveal'); if (mx) growFold(mx, true) }
-  lastView = key; justOpened = null; countUp();
+  lastView = key; justOpened = null; countUp(); topBtn();
   const md = $('#modal');
   if (mTeam === ':watch') watchPaint(); else if (mTeam === ':clip') clipPaint(); else if (mTeam === ':streams') tsPaint(); else $('#mbody').innerHTML = mTeam === ':about' ? vAbout() : mTeam === ':changes' ? vChanges() : mTeam ? vTeam(mTeam) : '';
   if (mTeam && !modalShown) { md.style.display = 'block'; if (!reduced()) replay(md, 'opening') }
@@ -961,6 +978,11 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
   <div class="foot"><span class="grow"></span><button class="d" data-act="logout">Log out</button></div></details>`;
 // What's new, in plain words (the full history is CHANGELOG.md). Newest first; add a line here when something users will notice changes.
 const CHANGES = [
+  ['1.15.0', [
+    'Match lists open at the match being played, with a Back to top button that floats above the tab bar.',
+    'Auto Scout, for teams that run it on their own laptops: notes, robot clips and match briefs show up on team pages and in opened matches.',
+    'Auto Scout can also suggest a top 10 on the Picklist tab. Our own picklist stays separate below it.',
+  ]],
   ['1.14.0', [
     'The Finals bracket has a Team names button (shared with the Matches tab) that shows each team’s name under its number.',
     'The bracket keeps its place while you scroll it sideways, and finals show real or estimated times instead of 9:30 am.',
@@ -1435,7 +1457,7 @@ function vWatchRest(e) {
 const CLIP_MAX = 300, CLIP_LENS = [10, 20, 30, 60];
 let CL = null; // the clip being made in the Livestream sheet: { v, s, e, label, teams, m (match id), extra (teams added by hand) }
 let CP = { id: '', back: null, h: '' }; // the clip playing in its own sheet, and the sheet to return to
-const clipMeta = n => [n.matchLabel ? 'Match ' + esc(n.matchLabel) : '', hms(n.s) + '–' + hms(n.e) + ' (' + Math.round(n.e - n.s) + ' s)', esc(n.by || ''), when(n.ts)].filter(Boolean).join(' · ');
+const clipMeta = n => n.auto ? ['Match ' + esc(n.matchLabel), Math.round(n.len) + ' s', n.by].join(' · ') : [n.matchLabel ? 'Match ' + esc(n.matchLabel) : '', hms(n.s) + '–' + hms(n.e) + ' (' + Math.round(n.e - n.s) + ' s)', esc(n.by || ''), when(n.ts)].filter(Boolean).join(' · ');
 const clipRow = n => `<div class="clip"><button type="button" class="clipgo" data-act="clipplay" data-id="${esc(n.id)}" aria-label="Play clip: ${esc(n.label || 'Clip')}"><span class="ci">${IC_PLAY}</span><span class="grow"><b>${esc(n.label || 'Clip')}</b><span class="mut">${clipMeta(n)}</span></span></button><button type="button" class="d" data-act="delnote" data-id="${esc(n.id)}">Delete</button></div>`;
 const clipsBody = num => { const cs = notes('clip', num); return (cs.length ? `<div class="cliplist">${cs.map(clipRow).join('')}</div>` : '<p class="mut">No clips yet. Tap the scissors in the livestream player to save a moment of a match here.</p>') + (JUMPER_ON && playable(evObj() || {}) ? `<div class="foot"><button class="pb" data-act="watch">${IC_PLAY}Open the livestream</button></div>` : '') };
 // the match that was on at this point of the video (its start up to 12 minutes back), to offer its teams
@@ -1497,24 +1519,110 @@ function clipAct(a, b) {
   clPaint();
 }
 // A saved clip, in its own sheet: the same player, started at the clip and paused at its end.
-const clipNote = () => S.notes.find(n => n.id === CP.id && n.kind === 'clip');
+const clipNote = () => CP.auto || S.notes.find(n => n.id === CP.id && n.kind === 'clip');
 function clipOpen(id) { CP = { id, back: mTeam && mTeam !== ':clip' ? mTeam : null, h: '' }; mTeam = ':clip'; render() }
 function clipInfo(n) {
   if (!n) return `<div class="card"><p class="mut">This clip was deleted.</p></div>`;
   return `<div class="card clipinfo"><h2><span class="num">${esc(n.ref)}</span> ${esc(tName(n.ref))}</h2><p>${esc(n.label || 'Clip')}</p><p class="mut">${clipMeta(n)}</p>
-  <div class="foot"><button type="button" class="pb" data-act="clipagain">Replay clip</button><button type="button" data-act="clipyt">Open on YouTube</button><button type="button" class="d" data-act="clipdel">Delete clip</button></div></div>`;
+  <div class="foot"><button type="button" class="pb" data-act="clipagain">Replay clip</button>${n.v ? '<button type="button" data-act="clipyt">Open on YouTube</button>' : ''}${n.auto ? '' : '<button type="button" class="d" data-act="clipdel">Delete clip</button>'}</div></div>`;
 }
 function clipPaint() {
   const mb = $('#mbody'), n = clipNote(); let box = $('#cplay');
   if (!box) {
     mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Clip</h2><div class="mut" id="clsub"></div></div><button data-act="close">Close</button></div><div class="wplay" id="cplay"></div><div id="cinfo"></div>`;
-    box = $('#cplay'); if (n) vpMount(box, { v: n.v, at: n.s, end: n.e, title: 'Clip' });
+    box = $('#cplay'); if (n && n.f) auVideo(box, n); else if (n) vpMount(box, { v: n.v, at: n.s, end: n.e, title: 'Clip' });
   }
-  const h = clipInfo(n) + (n ? n.id : ''), ci = $('#cinfo'); if (CP.h !== h) { CP.h = h; ci.innerHTML = clipInfo(n); $('#clsub').textContent = n ? (n.matchLabel ? 'Match ' + n.matchLabel + ' · ' : '') + hms(n.s) + '–' + hms(n.e) : '' }
+  const h = clipInfo(n) + (n ? n.id : ''), ci = $('#cinfo'); if (CP.h !== h) { CP.h = h; ci.innerHTML = clipInfo(n); $('#clsub').textContent = n && n.auto ? 'Match ' + n.matchLabel : n ? (n.matchLabel ? 'Match ' + n.matchLabel + ' · ' : '') + hms(n.s) + '–' + hms(n.e) : '' }
 }
 function clipPlayAgain() {
+  const fv = document.querySelector('#cplay video'); if (fv && CP.auto) { fv.currentTime = 0; fv.play().catch(() => {}); return }
   const n = clipNote(), vp = document.querySelector('#cplay .vp'), P = vp && vp._p && vp._p(); if (!n || !P) return;
   vp._stopAt = n.e; P.seekTo(n.s, true); P.playVideo(); if (vp._show) vp._show();
+}
+
+// ---------- Auto Scout ----------
+// Our laptops watch every match and send notes, clips, briefs and a suggested top 10 (see functions/api, "Auto Scout"). The data is
+// not part of the synced state: the summary loads with the event, a team's or match's notes when they are opened, and all of it again
+// when the server says something new came in. What was opened stays on the phone, so it is still there with no signal.
+const AU = lsJ('auto') || {}, AUC = {}; // AU: `${event}~${doc}` -> { d, v } ; AUC: clips on screen, by key
+let auV = 0, auBusy = new Set(), auCat = '', auMore = false;
+const AU_KINDS = [['auton', 'Autons'], ['scoring', 'Scoring'], ['toggle', 'Toggles'], ['defense', 'Defense'], ['highlight', 'Highlights'], ['fail', 'Fails']];
+const auId = s => String(s).replace(/[^\w-]/g, '_');
+function auStale() { render() } // docs with an older version reload the next time something on screen asks for them
+function auDoc(id) {
+  if (!ev || spec || !signedIn()) return null;
+  const k = ev + '~' + id, c = AU[k];
+  if ((!c || c.v !== auV) && !auBusy.has(k) && online) { auBusy.add(k); setTimeout(auFlush, 0) }
+  return c ? c.d : null;
+}
+let auT = 0;
+async function auFlush() {
+  if (auT) return; auT = 1; const e0 = ev, ks = [...auBusy].filter(k => k.startsWith(e0 + '~')).slice(0, 10), v0 = auV;
+  try {
+    if (!ks.length) { auBusy.clear(); return }
+    const r = await api('/auto/get', { eventId: e0, ids: ks.map(k => k.slice(e0.length + 1)) }); let ch = false;
+    ks.forEach(k => { const d = r.docs[k.slice(e0.length + 1)] || null; if (JSON.stringify(d) !== JSON.stringify((AU[k] || {}).d || null)) ch = true; delete AU[k]; AU[k] = { d, v: v0 } });
+    const all = Object.keys(AU); all.slice(0, Math.max(0, all.length - 60)).forEach(k => delete AU[k]); // newest 60 stay on the phone
+    try { lsJ('auto', AU) } catch (e) { /* no room: it just isn't there offline */ }
+    ks.forEach(k => auBusy.delete(k)); if (ch) render();
+  } catch (e) { setTimeout(() => ks.forEach(k => auBusy.delete(k)), 8000) }
+  finally { auT = 0; if (auBusy.size && online) setTimeout(auFlush, 200) }
+}
+function auMd(t) { // the notes use headings, bullets and **bold**, nothing else
+  let h = '', ul = 0; const inl = s => esc(s).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  for (const l of String(t || '').split('\n')) {
+    const b = l.match(/^(\s*)[-*] (.*)/), d = b ? (b[1].length > 1 ? 2 : 1) : 0;
+    while (ul < d) { h += '<ul>'; ul++ } while (ul > d) { h += '</ul>'; ul-- }
+    if (b) h += `<li>${inl(b[2])}</li>`; else { const x = l.match(/^#+ (.*)/); if (x) h += `<h4>${inl(x[1])}</h4>`; else if (l.trim()) h += `<p>${inl(l)}</p>` }
+  }
+  while (ul-- > 0) h += '</ul>';
+  return `<div class="aumd">${h}</div>`;
+}
+const auClipsOf = num => { const d = auDoc('t_' + auId(num)); return (d && d.clips) || [] };
+function auClipRow(c, key, withTeam) {
+  AUC[key] = { auto: true, kind: 'clip', id: key, ref: c.t, f: c.id, len: c.len, label: c.x.charAt(0).toUpperCase() + c.x.slice(1), matchLabel: c.m, by: 'Auto Scout' };
+  const k = AU_KINDS.find(x => x[0] === c.k) || ['', 'Clip'];
+  return `<div class="clip"><button type="button" class="clipgo" data-act="auclip" data-id="${esc(key)}" aria-label="Play clip: ${esc(c.x)}, match ${esc(c.m)}"><span class="ci">${IC_PLAY}</span><span class="grow"><b>${esc(AUC[key].label)}</b><span class="mut">${withTeam ? esc(c.t) + ' · ' : ''}Match ${esc(c.m)} · ${esc(k[1].replace(/s$/, ''))} · ${Math.round(c.len)} s</span></span></button></div>`;
+}
+function auClipList(cs, id, withTeam) {
+  const ks = AU_KINDS.filter(k => cs.some(c => c.k === k[0])), cat = ks.some(k => k[0] === auCat) ? auCat : '', li = cs.filter(c => !cat || c.k === cat), max = auMore ? 200 : 8;
+  return `<div class="wchips aucats" role="group" aria-label="Kind of clip">${[['', 'All'], ...ks].map(k => `<button type="button" class="chip ${cat === k[0] ? 'on' : ''}" data-act="aucat" data-v="${k[0]}" aria-pressed="${cat === k[0]}">${k[1]} ${k[0] ? cs.filter(c => c.k === k[0]).length : cs.length}</button>`).join('')}</div>
+  <div class="cliplist aulist">${li.slice(0, max).map(c => auClipRow(c, id + ':' + cs.indexOf(c), withTeam)).join('')}</div>${li.length > max ? `<div class="foot"><button type="button" data-act="aumore">Show all ${li.length} clips</button></div>` : ''}`;
+}
+function auTeam(num) { // on a team's page: what our laptops wrote about it, newest match first, and its clips
+  const d = auDoc('t_' + auId(num)); if (!d) return '';
+  const ns = d.notes || [], one = (n, i) => `<details class="sub" id="d-au-${esc(auId(num + n.m))}" ${det('d-au-' + auId(num + n.m), !d.sum && i === 0)}><summary>${esc(n.m)} <span class="mut">with ${n.w.map(esc).join(', ')} against ${n.ag.map(esc).join(', ')}</span></summary>${n.ok ? '' : '<p class="mut">Probably this robot, not certain.</p>'}${n.d ? `<p class="mut">Looks like: ${esc(n.d)}</p>` : ''}${auMd(n.x)}</details>`;
+  return (ns.length || d.sum ? fold('d-tauto', 'Auto Scout notes', (d.sum ? auMd(d.sum) : '') + ns.map(one).join(''), true, ns.length ? ns.length + (ns.length === 1 ? ' match watched' : ' matches watched') : '') : '')
+    + (d.clips && d.clips.length ? fold('d-tauclips', 'Match clips', auClipList(d.clips, 't_' + num), true, String(d.clips.length)) : '');
+}
+function auMatch(m) { // in an opened match: what happened, robot by robot, with clips; the brief for our matches stays below it
+  const sm = auDoc('sum'); if (!sm) return '';
+  const br = (sm.briefs || []).includes(m.label) ? auDoc('b_' + auId(m.label)) : null, d = (sm.matches || []).includes(m.label) ? auDoc('m_' + auId(m.label)) : null; let h = '';
+  if (d) h += `<details class="sub aubox" id="d-aum-${esc(m.id)}" ${det('d-aum-' + m.id, true)}><summary>What happened</summary>${auMd(d.story)}${d.auton ? `<p class="mut">Auton: ${esc(d.auton)}</p>` : ''}${d.tog ? `<p class="mut">Final Toggles: ${esc(d.tog)}</p>` : ''}
+    ${(d.robots || []).map(r => `<details class="sub" id="d-aur-${esc(m.id + r.p)}" ${det('d-aur-' + m.id + r.p, false)}><summary><b class="${/^Red/.test(r.p) ? 'cred' : 'cblue'}">${esc(r.t || r.p)}</b>${r.t ? ` <span class="mut">${r.ok ? '' : 'probably, '}started ${esc(r.p.split('-')[1])} wall</span>` : ' <span class="mut">team not certain</span>'}</summary>${auMd(r.x)}</details>`).join('')}</details>
+    ${d.clips && d.clips.length ? `<details class="sub aubox" id="d-auc-${esc(m.id)}" ${det('d-auc-' + m.id, false)}><summary>Clips <span class="mut">${d.clips.length}</span></summary>${auClipList(d.clips, 'm_' + m.id, true)}</details>` : ''}`;
+  if (br) h += `<details class="sub aubox" id="d-aub-${esc(m.id)}" ${det('d-aub-' + m.id, !(sm.matches || []).includes(m.label))}><summary>Brief before this match</summary>${auMd(br.x.replace(/^# .*\n/, ''))}</details>`;
+  return h && `<h3>Auto Scout</h3>${h}`;
+}
+function auPicks(mine) { // the suggestion is only read here; our own list below stays ours
+  const sm = auDoc('sum'); if (!sm || !(sm.picks || []).length) return '';
+  return `<div class="card aupicks"><h2>Suggested top ${sm.picks.length}</h2><p class="mut">Written by Auto Scout from the matches it watched${sm.picksAt ? ', ' + esc(when(sm.picksAt)) : ''}. It updates as more matches are watched. It never changes our list below.</p>${sm.picks.map((p, i) => `<div class="aupk" data-flip="s${esc(p.t)}"><details id="d-aup-${esc(p.t)}" ${det('d-aup-' + p.t, false)}><summary><span class="num aun">${i + 1}</span><span class="grow"><b class="num">${esc(p.t)}</b> ${esc(tName(p.t))}<small class="mut">${esc(p.r || '')}</small></span></summary>${auMd((p.why || []).map(w => '- ' + w).join('\n'))}<div class="foot"><button type="button" data-act="team" data-t="${esc(p.t)}">Open team</button></div></details>${mine.includes(p.t) ? '<span class="mut auon">On our list</span>' : `<button type="button" data-act="addpick" data-t="${esc(p.t)}">Add</button>`}</div>`).join('')}</div>`;
+}
+const auVids = new Map(); // clips already fetched (the newest 12), as blob addresses
+async function auVideo(box, n) { // a robot clip: a small video file, fetched with our team code and played from the phone
+  const k = ev + '|' + n.f, box1 = (t, r) => { box.innerHTML = `<div class="vp auv"><p class="mut" role="${r}">${esc(t)}</p></div>` }; box1('Loading the clip…', 'status');
+  try {
+    let u = auVids.get(k);
+    if (!u) {
+      let r; try { r = await fetch(API + '/auto/clip', { headers: { 'x-team': team, 'x-code': code, 'x-event': ev, 'x-clip': n.f } }) } catch (e) { throw new Error('No connection. This clip isn’t on your phone yet.') }
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'The clip could not be loaded.');
+      const b = (r.headers.get('content-type') || '').startsWith('video') ? await r.blob() : new Blob([Uint8Array.from(atob(await r.text()), c => c.charCodeAt(0))], { type: 'video/mp4' });
+      u = URL.createObjectURL(b); auVids.set(k, u); if (auVids.size > 12) { const o = auVids.keys().next().value; URL.revokeObjectURL(auVids.get(o)); auVids.delete(o) }
+    }
+    if (!box.isConnected) return;
+    const v = document.createElement('video'); Object.assign(v, { controls: true, playsInline: true, muted: true, loop: true, autoplay: true, src: u }); v.setAttribute('aria-label', n.label);
+    box.firstElementChild.replaceChildren(v); v.play().catch(() => {});
+  } catch (e) { if (box.isConnected) box1(e.message, 'alert') }
 }
 
 // Team streams: type a team number and Recon finds every event it entered this season, each event's stream, and the team's matches
@@ -1965,7 +2073,7 @@ function vMatches() {
     const rel = mf === 'team' ? miRow(IC_PEOPLE, `<b>${esc(mfT)}</b> with ${m[ps].filter(x => x !== mfT).map(esc).join(', ') || '–'} <span aria-hidden="true">·</span> against ${m[ps === 'red' ? 'blue' : 'red'].map(esc).join(', ')}`) : '';
     return `${pre}<div class="card mcard ${s ? 'us' : ''} ${isNow ? 'now' + (cm.live ? ' onfield' : '') : ''}"><div class="mhead" ${spec ? '' : 'data-act="mopen" role="button" aria-expanded="' + !!o + '"'} data-id="${m.id}"><span class="num">${esc(m.label)}</span>${isNow ? `<span class="nowtag"><i aria-hidden="true"></i>${cm.live ? 'On the field' : 'Up next'}</span>` : ''}<span class="grow"></span>${JUMPER_ON && (vodAt(evNow, m) || (jump && (m.ran || scored(m)))) ? `<button type="button" class="mvid" data-act="jump" data-id="${esc(m.id)}" aria-label="Watch ${esc(m.label)} in the livestream">${IC_PLAY}Watch</button>` : ''}${spec ? '' : `<span class="chev ${o ? 'up' : ''}" aria-hidden="true">›</span>`}</div>
     ${whenRow(m, rel)}<div class="vs">${sides.map(([c, l, arr, col]) => sideBox(m, c, l, arr, col, !ours && s === col)).join('')}</div>
-    ${o ? `<div class="mx ${justOpened === m.id ? 'reveal' : ''}">` + (s ? `<h3>Strategy</h3>${noteBox('match', m.id, 'strat', 'Our strategy for this match…')}<h3>Our alliance</h3>${noteBox('match', m.id, 'ally', 'What our partner said / their plan…')}<h3>Opposition</h3>${noteBox('match', m.id, 'opp', 'Weaknesses, tendencies…')}`
+    ${o ? `<div class="mx ${justOpened === m.id ? 'reveal' : ''}">` + auMatch(m) + (s ? `<h3>Strategy</h3>${noteBox('match', m.id, 'strat', 'Our strategy for this match…')}<h3>Our alliance</h3>${noteBox('match', m.id, 'ally', 'What our partner said / their plan…')}<h3>Opposition</h3>${noteBox('match', m.id, 'opp', 'Weaknesses, tendencies…')}`
         : `<h3>Notes</h3>${noteBox('match', m.id, 'gen', 'What happened in this match…')}`) + `<div class="foot"><button class="d" data-act="clearmatch" data-id="${m.id}">Clear all notes for this match</button><button class="d" data-act="delmatch" data-id="${m.id}">Delete match</button></div></div>` : ''}</div>`
   }).join('') + (cm && cmAt < 0 ? cmLine : '') || empty(mf === 'all' ? 'No matches yet.' : mf === 'team' ? (mfT ? 'No matches for ' + mfT + ' yet.' : 'Pick a team to see who they play with and against.') : (spec ? 'No matches for ' + US + ' yet.' : 'No matches with us yet.'));
   if (spec) return h;
@@ -2302,7 +2410,8 @@ function vTeam(num) {
   ${photosStrip(num)}
   ${eventCard(num)}
   ${fold('d-tavg', 'Scouting', avgBody + `<details class="sub" id="d-tentries" ${det('d-tentries', false)}><summary>Scouting entries${sc.length || qn.length ? ' (' + (sc.length + qn.length) + ')' : ''}</summary>${entriesBody}</details>`, true, sc.length ? sc.length + (sc.length === 1 ? ' entry' : ' entries') : '')}
-  ${fold('d-tclips', 'Clips', clipsBody(num), false, notes('clip', num).length ? String(notes('clip', num).length) : '')}
+  ${auTeam(num)}
+  ${fold('d-tclips', auClipsOf(num).length ? 'Clips we saved' : 'Clips', clipsBody(num), false, notes('clip', num).length ? String(notes('clip', num).length) : '')}
   ${matchesCard}
   ${seasonCard(num)}
   ${fold('d-treq', 'Alliance requests', rq.map(n => `<div class="note">${esc(n.text)}</div>`).join('') || '<span class="mut">None</span>', false, rq.length ? String(rq.length) : '')}
@@ -2312,7 +2421,7 @@ function vTeam(num) {
 function vPick() {
   const e = evObj(); if (!e) return empty('Pick an event first.');
   const p = e.picks || [], avail = teams().filter(t => t.number !== US && !p.includes(t.number));
-  return `<div class="card"><h2>Finals picklist</h2><p class="mut">Hold the ≡ handle and drag to reorder, or use the arrows. #1 is who we want most.</p><div id="pklist">${p.map((n, i) => `<div class="pk" data-i="${i}" data-flip="${esc(n)}"><span class="grip" title="Drag to reorder">≡</span><span class="num" style="width:34px;color:var(--accent-text)">${i + 1}</span><div style="flex:1;cursor:pointer" data-act="team" data-t="${n}"><span class="num">${n}</span>${esc(tName(n))}<div class="mut">${(r => r ? 'Rank ' + (r.rank ?? '–') + ' · OPR ' + f1(r.opr) + ' · ' : '')(stats().by.get(n))}${notes('req', n).length ? 'Asked to ally · ' : ''}${notes('scout', n).length} scouting entries</div></div><span class="arrows"><button data-act="pup" data-i="${i}" aria-label="Move up" ${i ? '' : 'disabled'}>▲</button><button data-act="pdn" data-i="${i}" aria-label="Move down" ${i < p.length - 1 ? '' : 'disabled'}>▼</button></span><button class="d x" data-act="prm" data-i="${i}" aria-label="Remove ${esc(n)}">×</button></div>`).join('') || empty('Nothing yet. Tap a team below to add it.')}</div></div>
+  return auPicks(p) + `<div class="card"><h2>Our picklist</h2><p class="mut">Hold the ≡ handle and drag to reorder, or use the arrows. #1 is who we want most.</p><div id="pklist">${p.map((n, i) => `<div class="pk" data-i="${i}" data-flip="${esc(n)}"><span class="grip" title="Drag to reorder">≡</span><span class="num" style="width:34px;color:var(--accent-text)">${i + 1}</span><div style="flex:1;cursor:pointer" data-act="team" data-t="${n}"><span class="num">${n}</span>${esc(tName(n))}<div class="mut">${(r => r ? 'Rank ' + (r.rank ?? '–') + ' · OPR ' + f1(r.opr) + ' · ' : '')(stats().by.get(n))}${notes('req', n).length ? 'Asked to ally · ' : ''}${notes('scout', n).length} scouting entries</div></div><span class="arrows"><button data-act="pup" data-i="${i}" aria-label="Move up" ${i ? '' : 'disabled'}>▲</button><button data-act="pdn" data-i="${i}" aria-label="Move down" ${i < p.length - 1 ? '' : 'disabled'}>▼</button></span><button class="d x" data-act="prm" data-i="${i}" aria-label="Remove ${esc(n)}">×</button></div>`).join('') || empty('Nothing yet. Tap a team below to add it.')}</div></div>
   <div class="card"><h2>Alliance requests</h2><p class="mut">Teams that asked to ally with us, and what they say they’re good at.</p>
     <div class="row"><input id="rq_t" data-combo="teams" autocomplete="off" placeholder="Team #" class="narrow"><input id="rq_x" placeholder="Their strengths"><button data-act="addreq">Add</button></div>
     ${notes('req').map(n => `<div class="note ${fresh(n)}"><div class="ntext"><b>${esc(n.ref)}</b> ${esc(tName(n.ref))} — ${esc(n.text)}</div><small>${esc(n.by || '')}${p.includes(n.ref) ? '<span>· On the picklist</span>' : `<button class="link" data-act="addpick" data-t="${esc(n.ref)}">Add to picklist</button>`}<button class="d" data-act="delnote" data-id="${n.id}">Delete</button></small></div>`).join('')}</div>
@@ -2365,8 +2474,8 @@ function openDd(b) {
 function ddPick(id, v, d) {
   d.value = v;
   if (id === 'evsel' && v === '+add') { tv = 'more'; ls('tv', tv); dState['d-more'] = true; render(); const el = $('#d-more'); if (el) el.scrollIntoView({ block: 'start' }) }
-  else if (id === 'evsel') { ev = v; ls('ev', ev); render() }
-  else if (id === 'mft') { mfT = v; ls('mft', mfT); render() }
+  else if (id === 'evsel') { ev = v; ls('ev', ev); render(); openNow() }
+  else if (id === 'mft') { mfT = v; ls('mft', mfT); render(); openNow(true) }
   else if (id === 'scm') { flushDraft(); loadDraft(scTeam, v); render() }
   else if (id === 'as_to') { const el = $('#as_to'), hit = d.options.find(x => x[0] === v) || d.options[0]; if (el) { el.querySelector('.sv').textContent = hit[1]; el.querySelector('.sv').classList.toggle('ph', !v) } }
   else if (id === 'ebcty') { EB.f.country = v; EB.f.region = ''; EB.f.city = ''; ebPaint() }
@@ -2481,7 +2590,8 @@ document.addEventListener('click', e => {
   const a = b.dataset.act, v = id => $('#' + id)?.value?.trim() || '';
   const me = name || 'Someone';
   segClicked = b.closest('.seg[data-seg]') ? b.closest('.seg[data-seg]').dataset.seg : null;
-  if (a === 'tab') { flushDraft(); const o = TABS.findIndex(t => t[0] === tab), n = TABS.findIndex(t => t[0] === b.dataset.v); navAnim = n > o ? 'fwd' : n < o ? 'back' : ''; tab = b.dataset.v; ls('tab', tab); render(); scrollTo({ top: 0, behavior: 'instant' }) }
+  if (a === 'tab') { flushDraft(); const o = TABS.findIndex(t => t[0] === tab), n = TABS.findIndex(t => t[0] === b.dataset.v); navAnim = n > o ? 'fwd' : n < o ? 'back' : ''; tab = b.dataset.v; ls('tab', tab); render(); if (tab === 'matches') openNow(); else scrollTo({ top: 0, behavior: 'instant' }) }
+  else if (a === 'totop') { if (reduced()) scrollTo({ top: 0, behavior: 'instant' }); else { if (scrollY > innerHeight * 2) scrollTo({ top: innerHeight * 2, behavior: 'instant' }); easeScroll(0) } } // from far down only the last two screens glide past (drawing a hundred cards on the way would stutter)
   else if (a === 'login') {
     const t = norm(v('w_team')), c = $('#codein').value.trim();
     if (!t || !c) { loginErr = 'Enter your team number and team code.'; render(); return }
@@ -2588,7 +2698,7 @@ document.addEventListener('click', e => {
   else if (a === 'delmatch') { if (sure(b)) del('matches', b.dataset.id) }
   else if (a === 'mopen') { const id = b.dataset.id, mx = b.closest('.card')?.querySelector('.mx'); if (open[id] && mx && !reduced()) { b.setAttribute('aria-expanded', 'false'); b.querySelector('.chev')?.classList.remove('up'); growFold(mx, false, () => { open[id] = false; render() }); return } open[id] = !open[id]; justOpened = open[id] ? id : null; render() }
   else if (a === 'sfilter') { sf = b.dataset.v; ls('sf', sf); navAnim = 'seg'; render() }
-  else if (a === 'mfilter') { mf = b.dataset.v; ls('mf', mf); navAnim = 'seg'; render() }
+  else if (a === 'mfilter') { mf = b.dataset.v; ls('mf', mf); navAnim = 'seg'; render(); openNow(true) }
   else if (a === 'gorank') { tab = 'event'; ls('tab', tab); tv = 'rank'; ls('tv', tv); navAnim = 'fwd'; render(); const r = document.querySelector('#app tr.us'); if (r) setTimeout(() => { r.scrollIntoView({ behavior: reduced() ? 'auto' : 'smooth', block: 'center' }); flash(r) }, 120) }
   else if (a === 'goteamrank') { // the Rank tile on a team's page: open Rankings and scroll to that team's row
     const t = b.dataset.t, already = tab === 'event' && tv === 'rank'; mTeam = null; tab = 'event'; ls('tab', tab); tv = 'rank'; ls('tv', tv); navAnim = 'fwd'; render();
@@ -2603,6 +2713,9 @@ document.addEventListener('click', e => {
   else if (a === 'wpick') wPickGo(+b.dataset.i)
   else if (/^cl(set|now|len|team|add|prev|save|cancel)$/.test(a)) clipAct(a, b)
   else if (a === 'clipplay') clipOpen(b.dataset.id)
+  else if (a === 'auclip') { const c = AUC[b.dataset.id]; if (c) { CP = { id: '', back: mTeam && mTeam !== ':clip' ? mTeam : null, h: '', auto: c }; mTeam = ':clip'; render() } }
+  else if (a === 'aucat') { auCat = b.dataset.v; auMore = false; render() }
+  else if (a === 'aumore') { auMore = true; render() }
   else if (a === 'clipagain') clipPlayAgain()
   else if (a === 'clipyt') { const n = clipNote(); if (n) openOut(ytWatch(n.v, n.s)) }
   else if (a === 'clipdel') { if (sure(b)) { const n = clipNote(); if (n) del('notes', n.id); closeModal() } }
@@ -2628,7 +2741,7 @@ document.addEventListener('click', e => {
   else if (a === 'hrfmt') { ls('hr', b.dataset.v); render(); setStatus() }
   else if (a === 'tview') { tv = b.dataset.v; ls('tv', tv); navAnim = 'seg'; render() }
   else if (a === 'bkopen') { mfPrev = mf === 'bracket' ? 'ours' : mf; mf = 'bracket'; ls('mf', mf); navAnim = 'fwd'; render() }
-  else if (a === 'bkback') { mf = mfPrev || 'ours'; ls('mf', mf); navAnim = 'back'; render() }
+  else if (a === 'bkback') { mf = mfPrev || 'ours'; ls('mf', mf); navAnim = 'back'; render(); openNow() }
   else if (a === 'rklayout') { if (menuFor === b) { closeMenu(); return } showMenu(b, RK_LAYOUTS.map(([v, l]) => ({ v, html: esc(l), sel: v === rkv })), v => { if (v === rkv) return; rkv = v; ls('rkv', rkv); render() }, false) }
   else if (a === 'rksort') { rks = b.dataset.v; ls('rks', rks); render() }
   else if (a === 'skview') { if (menuFor === b) { closeMenu(); return } showMenu(b, [['sort:c', 'Sort: Combined'], ['sort:d', 'Sort: Driver'], ['sort:p', 'Sort: Auton']].map(([v, l]) => ({ v, html: l, sel: v === 'sort:' + sko })), v => { const [k, x] = v.split(':'); if (k === 'scope') { sks = x; ls('sks', sks) } else { sko = x; ls('sko', sko) } render() }, false) }

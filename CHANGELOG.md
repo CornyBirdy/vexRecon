@@ -6,6 +6,16 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-24: Auto Scout notes, clips and briefs, match lists open at the current match
+
+### Added
+- **Auto Scout notes on teams and matches.** Our laptops watch the matches and send what they wrote. A team's page shows its notes match by match; an opened match shows what happened, robot by robot, and the brief we had before it. Only our team sees it, never spectators.
+- **Match clips on every team.** Full autons from every match, plus scoring, Toggle play, defense, highlights and fails, each a tap away and sorted by kind. The videos have free storage of their own, apart from Recon's main data (see the README).
+- **Suggested top 10 on the Picklist tab.** Auto Scout's suggestion with the reasons, updated as it watches more. Our own picklist sits below it, empty until we add teams (one tap from the suggestion).
+
+### Changed
+- **Match lists open at the match being played.** Our matches, All matches and By team now go straight to the match on the field (or the next one up) when you open them, and a **Back to top** button floats above the tab bar. Before an event starts, or once it is over, they open at the top. Live updates never move the list while you're reading it.
+
 ## [1.14.0] - 2026-12-07: Team names on the bracket, current match marker, bracket fixes
 
 ### Added

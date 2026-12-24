@@ -402,6 +402,10 @@ button.clipgo{display:flex;align-items:center;gap:var(--s-3);flex:1;min-width:0;
 .clipgo .grow{display:flex;flex-direction:column;gap:2px;min-width:0;font-size:13.5px;line-height:1.35}.clipgo b{font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .clipgo .ci{flex:none;width:34px;height:34px;border-radius:50%;background:var(--accent-soft);color:var(--accent-text);display:inline-flex;align-items:center;justify-content:center}
 .clipgo .ci svg{width:16px;height:16px;fill:currentColor}
+.aumd{font-size:14.5px;line-height:1.5;overflow-wrap:anywhere}.aumd ul{margin:var(--s-1) 0;padding-left:20px}.aumd li{margin:var(--s-1) 0}.aumd p{margin:var(--s-2) 0}.aumd h4{margin:var(--s-3) 0 var(--s-1);font-size:15px}
+.aulist .clipgo b{white-space:normal}.aucats{margin-bottom:var(--s-2)}.aubox{margin:var(--s-2) 0}.cred{color:var(--alliance-red)}.cblue{color:var(--alliance-blue)}
+.aupk{display:flex;align-items:flex-start;gap:var(--s-2);padding:var(--s-2) 0;border-top:1px solid var(--hairline)}.aupk>details{flex:1;min-width:0}.aupk summary{display:flex;gap:var(--s-2);align-items:center;min-height:40px;cursor:pointer;list-style:none}.aupk summary::-webkit-details-marker{display:none}.aupk summary small{display:block;font-size:13px}.aupk .aun{width:28px;color:var(--accent-text)}.aupk .auon{font-size:13px;padding:var(--s-3) 0}
+.auv{display:flex;align-items:center;justify-content:center;min-height:180px}.auv video{width:100%;max-height:70vh;display:block}
 .clip>button.d{flex:none;min-height:36px;padding:0 var(--s-3);font-size:13px}
 .clipinfo h2{margin:0 0 var(--s-1)}.clipinfo p{margin:0 0 var(--s-1)}
 

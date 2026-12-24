@@ -453,6 +453,98 @@ async function watchAuth(req, env, db) {
   return { rec, reg, store: new Store(db, rec.store), spec: true };
 }
 
+// ---------- Auto Scout ----------
+// The team's own laptops watch the matches and send what they wrote: notes per match and per team, clips, briefs and a suggested
+// top 10. It has its own collection ("auto", ids "<event>~<doc>") and version ("_av"), and is never part of /state: a day of notes
+// is far too big to re-download on every change. Phones ask for the summary, then for one team or match when it is opened.
+// Spectators never get here (they are limited to a short list of paths).
+const AUTO_KINDS = ["sum", "team", "match", "brief"], AUTO_ID = /^[A-Za-z0-9_-]{1,40}$/, AUTO_MAX = 300000;
+async function autoDocs(path, body, db, rec, store) {
+  if (path === "/auto/get") {
+    const eid = String(body.eventId || ""), ids = (Array.isArray(body.ids) ? body.ids : []).slice(0, 10).map(String);
+    if (!IDOK.test(eid) || !ids.length || !ids.every((i) => AUTO_ID.test(i))) return json({ error: "Bad request" }, 400);
+    const got = await store.getMany(ids.map((i) => "auto/" + eid + "~" + i));
+    return json({ ok: true, docs: Object.fromEntries(ids.map((i, n) => [i, got[n]])) });
+  }
+  const sku = String(body.sku || "").toUpperCase(), docs = Array.isArray(body.docs) ? body.docs : [];
+  if (!docs.length || docs.length > 25 || !docs.every((d) => d && AUTO_ID.test(d.id || "") && d.data && AUTO_KINDS.includes(d.data.kind) && JSON.stringify(d.data).length <= AUTO_MAX)) return json({ error: "Bad request" }, 400);
+  const eid = await autoEvent(db, rec, sku);
+  if (!eid) return json({ error: "Add the event " + sku + " in Recon first (Event tab), then send again." }, 404);
+  await store.setMany([...docs.map((d) => ["auto/" + eid + "~" + d.id, { ...d.data, eventId: eid, at: Date.now() }]), ["_av", { v: Date.now() }]]);
+  return json({ ok: true, eventId: eid, saved: docs.length });
+}
+const autoEvent = (db, rec, sku) => db.prepare("SELECT id FROM docs WHERE collection = ?1 AND json_extract(json, '$.sku') = ?2").bind(rec.store + "/events", sku).first("id");
+// Robot clips: small video files our laptops cut out of each match (about 0.45 MB). They live in D1 databases of their own, bound as
+// CLIPS1 to CLIPS9 (free, no payment card; about 800 clips in each 500 MB database), so videos can never fill up Recon's main database.
+// An R2 bucket bound as MEDIA is used instead when there is one. With neither, up to CLIPS_D1 clips per team go in the main database.
+// Kept as base64 text: D1 hands raw bytes over as a list of numbers, too slow for the free plan. Private to the team, like everything here.
+const CLIP_ID = /^[a-f0-9]{16}$/, CLIP_BYTES = 1400000, CLIPS_D1 = 300, clipKey = (rec, eid, id) => rec.store + "/" + eid + "/" + id + ".mp4";
+async function mediaPurge(env, rec, eid) {
+  let l; do { l = await env.MEDIA.list({ prefix: rec.store + "/" + eid + "/" }); if (l.objects.length) await env.MEDIA.delete(l.objects.map((o) => o.key)); } while (l.truncated);
+}
+const clipDbs = (env) => [1, 2, 3, 4, 5, 6, 7, 8, 9].filter((n) => env["CLIPS" + n]), clipRow = (rec, eid, id) => rec.store + "/" + eid + "/" + id;
+const CLIP_FULL = /exceeded.*(size|storage)|SQLITE_FULL|is full/i;
+async function clipSave(env, k, id, b) { // which database took it, or 0 when they are all full
+  const ns = clipDbs(env), from = parseInt(id.slice(0, 6), 16) % ns.length;
+  for (let i = 0; i < ns.length; i++) {
+    const n = ns[(from + i) % ns.length], db = env["CLIPS" + n], put = () => db.prepare("INSERT OR REPLACE INTO clips (k, b) VALUES (?1, ?2)").bind(k, b).run();
+    try {
+      try { await put(); }
+      catch (e) { if (!/no such table/i.test(String(e))) throw e; await db.prepare("CREATE TABLE IF NOT EXISTS clips (k TEXT PRIMARY KEY, b TEXT NOT NULL)").run(); await put(); } // a new database
+      return n;
+    } catch (e) { if (!CLIP_FULL.test(String(e))) throw e; }
+  }
+  return 0;
+}
+async function clipsPurge(env, rec, eid) { // an event's videos, some at a time ("0" is the character after "/")
+  const a = rec.store + "/" + eid + "/", z = rec.store + "/" + eid + "0";
+  await Promise.all(clipDbs(env).map(async (n) => {
+    const db = env["CLIPS" + n];
+    try { for (let i = 0; i < 60; i++) { const { results } = await db.prepare("DELETE FROM clips WHERE k IN (SELECT k FROM clips WHERE k >= ?1 AND k < ?2 LIMIT 50) RETURNING 1 AS x").bind(a, z).all(); if (results.length < 50) return; } }
+    catch (e) { if (!/no such table/i.test(String(e))) throw e; }
+  }));
+}
+async function autoHave(body, env, db, rec) { // which of these clips are already here, and how to send the others
+  const ids = (Array.isArray(body.ids) ? body.ids : []).slice(0, 80).map(String), eid = await autoEvent(db, rec, String(body.sku || "").toUpperCase());
+  if (!eid) return json({ error: "Add the event in Recon first (Event tab), then send again." }, 404);
+  if (!ids.length || !ids.every((i) => CLIP_ID.test(i))) return json({ error: "Bad request" }, 400);
+  const { results } = await db.prepare(`SELECT id FROM docs WHERE collection = ?1 AND id IN (${ids.map((_, i) => "?" + (i + 2)).join(",")})`).bind(rec.store + "/clips", ...ids.map((i) => eid + "~" + i)).all();
+  return json({ ok: true, store: env.MEDIA ? "r2" : "d1", have: results.map((r) => r.id.split("~")[1]) });
+}
+async function autoClip(req, env, rec, store) {
+  const id = req.headers.get("x-clip") || "", put = req.method === "POST", col = rec.store + "/clips", db = store.db;
+  if (!CLIP_ID.test(id)) return json({ error: "Bad request" }, 400);
+  const eid = put ? await autoEvent(db, rec, String(req.headers.get("x-sku") || "").toUpperCase()) : String(req.headers.get("x-event") || "");
+  if (!eid || !IDOK.test(eid)) return json({ error: "Event not found" }, 404);
+  const key = "clips/" + eid + "~" + id;
+  if (put && env.MEDIA) {
+    const b = await req.arrayBuffer();
+    if (b.byteLength > CLIP_BYTES || b.byteLength < 12 || String.fromCharCode(...new Uint8Array(b, 4, 4)) !== "ftyp") return json({ error: "That isn't a clip Recon can keep" }, 400);
+    await env.MEDIA.put(clipKey(rec, eid, id), b, { httpMetadata: { contentType: "video/mp4" } });
+    await store.set(key, { eventId: eid });
+    return json({ ok: true });
+  }
+  if (put) { // no bucket: base64 text in D1 (the video databases, or else the main one)
+    const b = await req.text();
+    if (b.length > CLIP_BYTES * 4 / 3 || !/^AAAA[A-Za-z0-9+/]{2}Z0eXB/.test(b.slice(0, 12)) || !/^[A-Za-z0-9+/]+={0,2}$/.test(b)) return json({ error: "That isn't a clip Recon can keep" }, 400);
+    if (clipDbs(env).length) {
+      const n = await clipSave(env, clipRow(rec, eid, id), id, b);
+      if (!n) return json({ ok: true, full: true });
+      await store.set(key, { eventId: eid, n });
+      return json({ ok: true });
+    }
+    if (await db.prepare("SELECT COUNT(*) AS n FROM docs WHERE collection = ?1").bind(col).first("n") >= CLIPS_D1) return json({ ok: true, full: true });
+    await store.set(key, { eventId: eid, b });
+    return json({ ok: true });
+  }
+  const d = await store.get(key), head = { "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" };
+  if (!d) return json({ error: "This clip isn't here yet." }, 404);
+  if (d.n && env["CLIPS" + d.n]) d.b = await env["CLIPS" + d.n].prepare("SELECT b FROM clips WHERE k = ?1").bind(clipRow(rec, eid, id)).first("b");
+  if (d.b) return new Response(d.b, { headers: { ...head, "content-type": "text/plain" } });
+  const o = env.MEDIA ? await env.MEDIA.get(clipKey(rec, eid, id)) : null;
+  return o ? new Response(o.body, { headers: { ...head, "content-type": "video/mp4", "content-length": String(o.size) } }) : json({ error: "This clip isn't here any more." }, 404);
+}
+
 // ---------- recovery key ----------
 // A second secret, made when the team is set up (or later in Team settings) and kept by the coach or mentor, not shared
 // with everyone like the team code. If every phone is logged out, it is the only thing that gets a new team code without
@@ -890,7 +982,9 @@ export async function onRequest(ctx) {
 
     if (path === "/version") {
       const v = await store.get(spec ? "_pv" : "_v");
-      return json({ v: v ? v.v : 0 });
+      if (spec) return json({ v: v ? v.v : 0 });
+      const av = await store.get("_av"); // Auto Scout's own version: phones reload its data only when this changes
+      return json({ v: v ? v.v : 0, av: av ? av.v : 0 });
     }
 
     if (path === "/state" && spec) { // only the VEX Events data; no notes, no config (scout names), no picklist
@@ -918,7 +1012,10 @@ export async function onRequest(ctx) {
       return json(out);
     }
 
+    if (path === "/auto/clip") return autoClip(req, env, rec, store); // a video file, not JSON
     const body = req.method === "POST" ? await req.json() : {};
+    if (path === "/auto/have") return autoHave(body, env, db, rec);
+    if (path === "/auto/put" || path === "/auto/get") return autoDocs(path, body, db, rec, store);
 
     if (path === "/streams") { // one team's streams across its events: { team } lists the events, { team, sku } gives one event's matches
       const number = tid(body.team);
@@ -1022,10 +1119,12 @@ export async function onRequest(ctx) {
       const del = db.prepare("DELETE FROM docs WHERE collection = ?1 AND json_extract(json, '$.eventId') = ?2");
       const res = await db.batch([
         store.drop("events/" + eid),
-        ...["teams", "matches", "notes", "rankings", "stats", "photos"].map((c) => del.bind(rec.store + "/" + c, eid)),
+        ...["teams", "matches", "notes", "rankings", "stats", "photos", "auto", "clips"].map((c) => del.bind(rec.store + "/" + c, eid)),
         ...["_mh_", "_imp_", "_rk_", "_stl_", "_wc_", "_rem_", "_vd_"].map((p) => store.drop(p + eid)),
       ]);
-      const deleted = res.slice(0, 7).reduce((n, r) => n + ((r.meta && r.meta.changes) || 0), 0);
+      if (env.MEDIA) await later(mediaPurge(env, rec, eid));
+      if (clipDbs(env).length) await later(clipsPurge(env, rec, eid));
+      const deleted = res.slice(0, 9).reduce((n, r) => n + ((r.meta && r.meta.changes) || 0), 0);
       await bump();
       return json({ ok: true, deleted });
     }
