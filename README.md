@@ -120,6 +120,9 @@ so a secret added on its own does nothing until the next deploy (Deployments →
 To check: Team settings → Notifications says whether the server can send push and why not, and **Send a test** sends a real push
 to that phone through the server.
 
+### Laptop layout
+`applyLayout` in `public/app.js` puts the class `lap` on `<html>` when the window is at least 1000 px wide (or as set in Team settings → Layout on this device, kept per device). Its styles are the last section of `public/glass.css`. `lapWrap` adds the extra boxes it needs, so the phone's page is not touched.
+
 ### Auto Scout (optional)
 Our laptops watch each match and write the notes; Recon only receives and shows them (`/api/auto/*`, signed in with the team code, never
 shown to spectators). Nothing in Recon is used to do the scouting. It needs no setup.

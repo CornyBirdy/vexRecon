@@ -6,6 +6,16 @@ All notable changes to Recon (made by Invictus 52111A). Newest first. The format
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-24: Laptop layout, arrow keys and a double tap fix
+
+### Added
+- **A layout for laptops.** On a wide window the tabs move to the left side, the top bar is one line, matches and teams sit side by side, rankings open as a table, and a team's Auto Scout notes, the picklist and the livestream use both halves of the screen. It turns itself on by the width of the window. Team settings → Layout on this device can fix it to Phone or Laptop. Phones look the same as before.
+- **Arrow keys in the video player.** Left and right skip 5 seconds, in the livestream, the match jumper and clips, without clicking the video first. Space plays and pauses, M mutes, F is fullscreen.
+
+### Fixed
+- **Double tap to skip didn't work on some phones.** The player waited for the browser's click, which iPhones can hold back or drop on a quick second tap. It now follows the finger itself.
+- **Several quick skips add up properly**, and skipping back inside a clip still stops at the clip's end.
+
 ## [1.16.0] - 2026-12-24: Match clips play from the livestream
 
 ### Changed

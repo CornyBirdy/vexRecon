@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const norm = s => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
 const slug = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const APP = { name: 'Recon', version: '1.16.0' };
+const APP = { name: 'Recon', version: '1.17.0' };
 // Signed in as one team: its number is "us" everywhere. Scout names are the team's own list (Team settings).
 let US = '', NAMES = [];
 const COLS = ['events', 'teams', 'matches', 'notes', 'config', 'rankings', 'stats'];
@@ -674,6 +674,15 @@ const SUN = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M1
 const osTheme = () => matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 function applyTheme() { const t = ls('theme'); if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; $('#theme').innerHTML = (t || osTheme()) === 'dark' ? SUN : MOON }
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (!ls('theme')) applyTheme() });
+// ---------- laptop layout ----------
+// On a wide window Recon uses the space: the tabs sit down the left side and cards, lists and sheets go side by side (styles under html.lap in glass.css).
+// Chosen by the width of the window, live as it is resized; Team settings → Layout can fix it to one or the other on this device.
+// lapWrap adds the boxes only the laptop layout needs, so the phone's page is exactly what it was.
+let lap = false;
+const lapWant = () => { const l = ls('layout'); return l !== 'phone' && innerWidth >= (l === 'laptop' ? 760 : 1000) };
+const lapWrap = (c, h) => lap ? `<div class="${c}">${h}</div>` : h;
+function applyLayout() { const w = lapWant(); if (w === lap) return false; lap = w; document.documentElement.classList.toggle('lap', w); return true }
+applyLayout();
 const TABS = [
   ['event', '<svg viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>', 'Event'],
   ['matches', '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="3"/><path d="M12 6v12M8 12h.01M16 12h.01"/></svg>', 'Matches'],
@@ -811,7 +820,12 @@ function segPlace(snap, ghost) {
     while (n) { slideIn(n, dir, d); n = n.nextElementSibling; k++ }
   });
 }
-window.addEventListener('resize', () => segPlace());
+function navPill() { // the tab bar's highlight sits behind the chosen tab (tabs in a row on a phone, down the side on a laptop)
+  const p = $('#nav .navpill'), b = $('#nav button.on'); if (!p || !b) return;
+  p.style.width = b.offsetWidth + 'px'; p.style.height = lap ? b.offsetHeight + 'px' : ''; p.style.opacity = 1;
+  p.style.transform = lap ? `translate(${b.offsetLeft}px,${b.offsetTop}px)` : `translateX(${b.offsetLeft}px)`;
+}
+window.addEventListener('resize', () => { if (applyLayout()) { lastView = ''; render() } segPlace(); navPill() });
 function render() {
   if (dragging) { dirty = true; return }
   const out = !signedIn() || wbusy; // while a sign-in is being checked the code is already set, but we keep showing the welcome screen (drawing the app for a moment made the card blink)
@@ -833,7 +847,7 @@ function render() {
   let pill = nav.querySelector('.navpill'); if (!pill) { pill = document.createElement('i'); pill.className = 'navpill'; nav.prepend(pill) }
   const scb = nav.querySelector('[data-v="scout"]'); // the Scout tab's badge: scouting jobs for this scout
   if (scb) { const js = spec ? [] : myJobs(); let bd = scb.querySelector('.nbadge'); if (js.length) { if (!bd) { bd = document.createElement('b'); bd.className = 'nbadge'; scb.appendChild(bd) } bd.textContent = js.length; bd.classList.toggle('asap', js.some(a => a.asap)); scb.setAttribute('aria-label', 'Scout, ' + js.length + (js.length === 1 ? ' job' : ' jobs') + ' for you') } else { if (bd) bd.remove(); scb.removeAttribute('aria-label') } }
-  const onb = nav.querySelector('button.on'); if (onb) { pill.style.width = onb.offsetWidth + 'px'; pill.style.transform = `translateX(${onb.offsetLeft}px)`; pill.style.opacity = 1 }
+  navPill();
   const key = viewKey(), same = key === lastView, before = same ? flipCapture() : null, y = scrollY, sb = segSnap();
   const keepScroll = same || navAnim === 'seg' || (segClicked && SEG_SLIDE.has(segClicked)), oldH = document.documentElement.scrollHeight;
   if (keepScroll && !reduced()) document.body.style.minHeight = oldH + 'px'; // hold the old height so the scroll position survives the redraw
@@ -866,7 +880,7 @@ function render() {
   if (ghost && ghost.dataset.seg && !ghost.getAnimations().length) ghost.remove();
   if (justOpened && !reduced()) { const mx = $('#app .mx.reveal'); if (mx) growFold(mx, true) }
   lastView = key; justOpened = null; countUp(); topBtn();
-  const md = $('#modal');
+  const md = $('#modal'); $('#mbody').className = !mTeam ? '' : mTeam[0] === ':' ? 's-' + mTeam.slice(1) : 's-team'; // the laptop layout lays each sheet out differently
   if (mTeam === ':watch') watchPaint(); else if (mTeam === ':clip') clipPaint(); else if (mTeam === ':streams') tsPaint(); else $('#mbody').innerHTML = mTeam === ':about' ? vAbout() : mTeam === ':changes' ? vChanges() : mTeam ? vTeam(mTeam) : '';
   if (mTeam && !modalShown) { md.style.display = 'block'; if (!reduced()) replay(md, 'opening') }
   else if (!mTeam) md.style.display = 'none';
@@ -973,11 +987,17 @@ const settingsCard = () => `<details class="card" id="d-settings" ${det('d-setti
   <h3>Spectators</h3><p class="mut">${SPEC_ON ? 'Anyone who knows your team number can watch your event (matches, rankings, skills) in view-only Spectator mode. They never see your scouting notes, scout names or picklist.' : 'Spectator mode is off: nobody can watch your team without the team code.'}</p><div class="foot"><span class="grow"></span><button data-act="specset" data-v="${SPEC_ON ? 0 : 1}">${SPEC_ON ? 'Turn spectators off' : 'Allow spectators'}</button></div>
   <h3>Scouts</h3><div class="scouts">${NAMES.map(n => `<div class="srow"><span class="avatar">${esc((n[0] || '?').toUpperCase())}</span><span class="grow">${esc(n)}${n === name ? ' <span class="mut">(you)</span>' : ''}</span><button class="d" data-act="delname" data-v="${esc(n)}">Remove</button></div>`).join('') || '<p class="mut">Names show up here as people join.</p>'}</div>
   <div class="row"><input id="newscout" placeholder="Add a scout" autocomplete="off" aria-label="Add a scout"><button data-act="addscout">Add</button></div>
+  <h3>Layout on this device</h3>${segBar([['', 'Automatic'], ['phone', 'Phone'], ['laptop', 'Laptop']], ls('layout'), 'layout')}<p class="mut">Automatic uses the laptop layout whenever the window is wide enough${lap ? ', like now' : ''}.</p>
   ${notifHTML()}
   ${installRow()}
   <div class="foot"><span class="grow"></span><button class="d" data-act="logout">Log out</button></div></details>`;
 // What's new, in plain words (the full history is CHANGELOG.md). Newest first; add a line here when something users will notice changes.
 const CHANGES = [
+  ['1.17.0', [
+    'A layout for laptops: tabs down the side, and matches, teams and notes next to each other. It turns itself on in a wide window; Team settings can change it.',
+    'Arrow keys skip 5 seconds in the video player, space plays and pauses, F is fullscreen.',
+    'Double tap to skip should now work on iPhones too.',
+  ]],
   ['1.16.0', [
     'Auto Scout clips open in the livestream’s own player at the right moment, and say which robot to watch. While a VEX TV stream is still live, they are short videos instead.',
   ]],
@@ -1294,7 +1314,7 @@ function vpInit(vp, o) {
   function native() { // YouTube's script didn't load or the player never started: give the embed YouTube's own controls
     clearInterval(poll); clearTimeout(hideT);
     const c = (o.src || '').match(/channel=(UC[\w-]{22})/), src = o.v ? ytEmbed(o.v, at, true) : c ? 'https://www.youtube-nocookie.com/embed/live_stream?channel=' + c[1] + '&' + ytQ(true) : f.src;
-    vp.classList.remove('ctl', 'wait'); vp.querySelectorAll('.vptap,.vperr,.vpbar').forEach(x => x.remove()); delete vp._p; delete vp._show; delete vp._fs; f.src = src;
+    vp.classList.remove('ctl', 'wait'); vp.querySelectorAll('.vptap,.vperr,.vpbar').forEach(x => x.remove()); delete vp._p; delete vp._key; delete vp._show; delete vp._fs; f.src = src;
   }
   const slow = setTimeout(() => { if (vp.isConnected && vp.classList.contains('wait')) native() }, 12000);
   ytApi().then(YT => {
@@ -1307,18 +1327,21 @@ function vpInit(vp, o) {
     } });
   }).catch(() => { clearTimeout(slow); if (vp.isConnected) native() });
   // taps and gestures on the picture: one tap shows or hides the controls, a double tap skips 5 seconds (left third back, the rest forward;
-  // keep tapping to keep skipping), and holding down plays at 2x until you let go
-  const tap = q('.vptap'), fx = q('.vpfx');
-  let fxT = 0, tapT = 0, lastTap = 0, chainUntil = 0, acc = 0, accDir = 0, held = false, holdT = 0, prevRate = 1, swallow = 0, dx = 0, dy = 0;
+  // keep tapping to keep skipping), and holding down plays at 2x until you let go. Touches are read from the finger itself (pointerdown and
+  // pointerup), never from the browser's click: an iPhone may hold back or drop the click of a quick second tap, so a double tap was missed there.
+  const tap = q('.vptap'), fx = q('.vpfx'), TAP_MS = 320;
+  let fxT = 0, tapT = 0, second = false, moved = false, lastTouch = -1e9, chainUntil = 0, chainTo = 0, acc = 0, accDir = 0, held = false, holdT = 0, prevRate = 1, swallow = 0, dx = 0, dy = 0;
   function fxShow(txt, cls, ms) {
     clearTimeout(fxT); fx.className = 'vpfx'; void fx.offsetWidth; fx.textContent = txt; fx.className = 'vpfx on ' + cls;
     if (ms) fxT = setTimeout(() => { fx.className = 'vpfx' }, ms);
   }
   function skip(dir) {
-    if (!P || !P.seekTo) return; vp._stopAt = 0;
+    if (!P || !P.seekTo) return;
     let cur = 0, dur = 0; try { cur = P.getCurrentTime() || 0; dur = P.getDuration() || 0 } catch (e) { return }
+    if (performance.now() < chainUntil) cur = chainTo; // the player reports the old time for a moment after a skip: quick skips add up from where the last one went
     const to = Math.max(0, dur > 1 ? Math.min(cur + dir * 5, dur) : cur + dir * 5); // never past the end, or the live edge
-    chainUntil = performance.now() + 550; acc = dir === accDir && fx.classList.contains('on') ? acc + 5 : 5; accDir = dir;
+    vp._stopAt = o.end && to < o.end - 0.5 && to > (o.at || 0) - 30 ? o.end : 0; // skipping inside a clip still stops at its end
+    chainTo = to; chainUntil = performance.now() + 550; acc = dir === accDir && fx.classList.contains('on') ? acc + 5 : 5; accDir = dir;
     if (dir > 0 && to - cur < 0.5 && live) { fxShow('Live', 'r', 700); return }
     P.seekTo(to, true); show(); setTimeout(draw, 150);
     fxShow((dir < 0 ? '−' : '+') + acc + 's', dir < 0 ? 'l' : 'r', 700);
@@ -1327,9 +1350,11 @@ function vpInit(vp, o) {
     clearTimeout(holdT); if (!held) return; held = false; vp.classList.remove('boost');
     try { P.setPlaybackRate(prevRate) } catch (e) {} fx.className = 'vpfx';
   }
+  function oneTap() { if (vp.classList.contains('idle')) show(); else if (!playing()) togglePlay(); else { clearTimeout(hideT); vp.classList.add('idle') } }
   tap.addEventListener('pointerdown', e => {
-    if (e.pointerType === 'mouse' && e.button) return;
-    dx = e.clientX; dy = e.clientY; clearTimeout(holdT);
+    if (e.pointerType === 'mouse' && e.button || !e.isPrimary) return;
+    dx = e.clientX; dy = e.clientY; moved = false; clearTimeout(holdT);
+    if (e.pointerType !== 'mouse') { second = !!tapT; clearTimeout(tapT); tapT = 0 } // a second finger-down soon after the first tap
     holdT = setTimeout(() => {
       if (!P || !playing() || !P.setPlaybackRate) return;
       try { prevRate = P.getPlaybackRate() || 1; P.setPlaybackRate(2) } catch (e) { return }
@@ -1337,19 +1362,21 @@ function vpInit(vp, o) {
       vp.classList.add('boost'); fxShow('2×', 'c');
     }, 400);
   });
-  tap.addEventListener('pointermove', e => { if (!held && Math.hypot(e.clientX - dx, e.clientY - dy) > 10) clearTimeout(holdT) });
-  ['pointerup', 'pointercancel'].forEach(t => tap.addEventListener(t, () => { if (held) swallow = performance.now() + 120; endHold() }));
+  tap.addEventListener('pointermove', e => { if (!held && Math.hypot(e.clientX - dx, e.clientY - dy) > 12) { moved = true; clearTimeout(holdT) } });
+  tap.addEventListener('pointercancel', () => { second = false; endHold() });
+  tap.addEventListener('pointerup', e => {
+    const was = held; if (was) swallow = performance.now() + 120; endHold();
+    if (e.pointerType === 'mouse' || !e.isPrimary) return;
+    const now = performance.now(), twice = second; second = false; lastTouch = now; if (was || moved) return;
+    if (P && !vp.classList.contains('wait') && (twice || now < chainUntil)) { const r = tap.getBoundingClientRect(); skip(e.clientX - r.left < r.width / 3 ? -1 : 1); return }
+    tapT = setTimeout(() => { tapT = 0; oneTap() }, TAP_MS); // not followed by a second tap: it was a single tap
+  });
+  tap.addEventListener('touchend', e => { if (e.cancelable) e.preventDefault() }, { passive: false }); // handled above: no click after it, and no double-tap zoom
   tap.addEventListener('contextmenu', e => e.preventDefault());
   document.addEventListener('visibilitychange', () => { if (document.hidden) endHold() });
-  tap.addEventListener('click', e => { // a mouse click plays or pauses; a tap shows or hides the controls (and plays when paused)
-    if (performance.now() < swallow) return; // the click that follows letting go of a 2x hold
-    if (e.pointerType === 'mouse') { togglePlay(); return }
-    const r = tap.getBoundingClientRect(), dir = e.clientX - r.left < r.width / 3 ? -1 : 1, now = performance.now();
-    if (P && !vp.classList.contains('wait') && (tapT && now - lastTap < 300 || now < chainUntil)) { clearTimeout(tapT); tapT = 0; lastTap = now; skip(dir); return }
-    lastTap = now; clearTimeout(tapT);
-    tapT = setTimeout(() => { // not followed by a second tap: it was a single tap
-      tapT = 0; if (vp.classList.contains('idle')) show(); else if (!playing()) togglePlay(); else { clearTimeout(hideT); vp.classList.add('idle') }
-    }, 280);
+  tap.addEventListener('click', e => { // a mouse click plays or pauses; the keyboard or a screen reader works like a single tap
+    const now = performance.now(); if (now < swallow || now - lastTouch < 700) return; // the click that follows a 2x hold, or a touch
+    if (e.pointerType === 'mouse') togglePlay(); else oneTap();
   });
   vp.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') show() });
   vp.addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) show() });
@@ -1373,15 +1400,26 @@ function vpInit(vp, o) {
   }
   bf.addEventListener('click', toggleFs);
   if (bc) bc.addEventListener('click', async () => { if (isFs()) await toggleFs(); clipStart(vp) });
-  vp.addEventListener('keydown', e => {
-    const k = e.key, onBtn = e.target.closest('button:not(.vptap)'), onRng = e.target === rng; if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if ((k === ' ' || k === 'k') && !onBtn && !onRng) { e.preventDefault(); togglePlay() }
-    else if (k === 'm' && !onRng) { e.preventDefault(); bm.click() }
-    else if (k === 'f' && !onRng) { e.preventDefault(); toggleFs() }
-    else if ((k === 'ArrowLeft' || k === 'ArrowRight') && !onRng && P && P.seekTo) { e.preventDefault(); P.seekTo(Math.max(0, (P.getCurrentTime() || 0) + (k === 'ArrowLeft' ? -10 : 10)), true); show() }
-    else if (k === 'Escape' && vp.classList.contains('fs')) { e.stopPropagation(); toggleFs() }
-  });
+  vp._key = e => { // see the keydown listener below; true = used
+    const k = e.key, onBtn = e.target.closest && e.target.closest('button:not(.vptap),a,summary,[role=button]');
+    if (k === 'ArrowLeft' || k === 'ArrowRight') skip(k === 'ArrowLeft' ? -1 : 1);
+    else if ((k === ' ' && !onBtn) || k === 'k') togglePlay();
+    else if (k === 'm') bm.click();
+    else if (k === 'f') toggleFs();
+    else if (k === 'Escape' && vp.classList.contains('fs')) toggleFs();
+    else return false;
+    return true;
+  };
 }
+// Keys for the player that is open (no need to click it first): left and right arrow skip 5 seconds, space or K plays and pauses, M mutes, F is fullscreen.
+// They stay out of the way while you type or while a menu or a pop-up is open. Short video files (clips of a stream that is still live) get the arrows too.
+document.addEventListener('keydown', e => {
+  if (!mTeam || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || menuEl || $('#dlg')) return;
+  const t = e.target; if (t.matches && t.matches('textarea,select,input:not([type=range]),[contenteditable]')) return;
+  const vp = document.querySelector('#mbody .vp.ctl'), v = document.querySelector('#cplay video');
+  if (vp && vp._key) { if (vp._key(e)) { e.preventDefault(); e.stopImmediatePropagation() } }
+  else if (v && t !== v && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + (e.key === 'ArrowLeft' ? -5 : 5))) }
+});
 const W_MODES = { team: ['By team', 'Team number, e.g. 52111A', 'Find a match by team number'], match: ['By match', 'Match number, e.g. Q12 or 12', 'Find a match by match number'] };
 function wFindHTML() {
   return `<div class="card wfind"><h2>Find a match</h2>
@@ -1400,7 +1438,7 @@ function watchPaint() {
   if (!e || !playable(e)) { mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2></div><button data-act="close">Close</button></div><div class="card"><p class="mut">This event’s stream can’t be played here any more.</p></div>`; return }
   let box = $('#wplay');
   if (!box) {
-    mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2><div class="mut">${esc(streamName(streamOf(e)))}${linksOf(e).length > 1 ? ' · ' + linksOf(e).length + ' streams' : ''}</div></div><button data-act="close">Close</button></div><div class="wplay" id="wplay"></div><div id="clipbox"></div><div id="wpickbox"></div><div id="wfind"></div><div id="wrest"></div>`;
+    mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Livestream</h2><div class="mut">${esc(streamName(streamOf(e)))}${linksOf(e).length > 1 ? ' · ' + linksOf(e).length + ' streams' : ''}</div></div><button data-act="close">Close</button></div><div class="shl"><div class="wplay" id="wplay"></div>${KEYS}<div id="clipbox"></div></div><div class="shr"><div id="wpickbox"></div><div id="wfind"></div><div id="wrest"></div></div>`;
     box = $('#wplay'); W.sync = true; if (CL) clPaint();
   }
   if ((W.v || W.src) && !box.querySelector('iframe')) vpMount(box, { v: W.v, at: W.at, src: W.src, title: 'Event livestream' });
@@ -1526,11 +1564,12 @@ const clipNote = () => CP.auto || S.notes.find(n => n.id === CP.id && n.kind ===
 function clipOpen(id) { CP = { id, back: mTeam && mTeam !== ':clip' ? mTeam : null, h: '' }; mTeam = ':clip'; render() }
 function clipInfo(n) {
   if (!n) return `<div class="card"><p class="mut">This clip was deleted.</p></div>`;
-  return `<div class="card clipinfo"><h2><span class="num">${esc(n.ref)}</span> ${esc(tName(n.ref))}</h2><p>${esc(n.label || 'Clip')}</p>${n.auto ? clipWatch(n) : ''}<p class="mut">${clipMeta(n)}</p>
+  return `<div class="card clipinfo"><h2><span class="num">${esc(n.ref)}</span> ${esc(tName(n.ref))}</h2><p>${esc(n.label || 'Clip')}</p>${n.auto ? clipWatch(n) : ''}<p class="mut">${clipMeta(n)}</p>${n.ch ? '' : KEYS}
   <div class="foot"><button type="button" class="pb" data-act="clipagain">Replay clip</button>${n.v ? '<button type="button" data-act="clipyt">Open on YouTube</button>' : ''}${n.auto ? '' : '<button type="button" class="d" data-act="clipdel">Delete clip</button>'}</div></div>`;
 }
 // VEX TV (BoxCast) is played by its own embed, which starts at a given second once that day's stream has ended. A page can't drive it, so it plays on after the clip.
 const vexTv = (ch, at) => `https://boxcast.tv/view-embed/${encodeURIComponent(ch)}?autoplay=1&startTime=${Math.max(1, Math.floor(at))}`;
+const KEYS = '<p class="mut keys">Keys: ← and → skip 5 seconds, space plays and pauses, F is fullscreen.</p>'; // laptop layout only
 const clipMount = (box, n) => vpMount(box, n.ch ? { src: vexTv(n.ch, n.s), title: 'Clip' } : { v: n.v, at: n.s, end: n.e, title: 'Clip' });
 function clipWatch(n) { // which robot to watch: the stream shows the whole field
   const [c, w] = String(n.q || '').split('-'), a = auDoc('t_' + auId(n.ref)), k = a && (a.notes || []).find(x => x.m === n.matchLabel);
@@ -1539,7 +1578,7 @@ function clipWatch(n) { // which robot to watch: the stream shows the whole fiel
 function clipPaint() {
   const mb = $('#mbody'), n = clipNote(); let box = $('#cplay');
   if (!box) {
-    mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Clip</h2><div class="mut" id="clsub"></div></div><button data-act="close">Close</button></div><div class="wplay" id="cplay"></div><div id="cinfo"></div>`;
+    mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Clip</h2><div class="mut" id="clsub"></div></div><button data-act="close">Close</button></div><div class="shl"><div class="wplay" id="cplay"></div></div><div class="shr"><div id="cinfo"></div></div>`;
     box = $('#cplay'); if (n && n.f) auVideo(box, n); else if (n) clipMount(box, n);
   }
   const h = clipInfo(n) + (n ? n.id : ''), ci = $('#cinfo'); if (CP.h !== h) { CP.h = h; ci.innerHTML = clipInfo(n); $('#clsub').textContent = n && n.auto ? 'Match ' + n.matchLabel : n ? (n.matchLabel ? 'Match ' + n.matchLabel + ' · ' : '') + hms(n.s) + '–' + hms(n.e) : '' }
@@ -1617,7 +1656,7 @@ function auMatch(m) { // in an opened match: what happened, robot by robot, with
 }
 function auPicks(mine) { // the suggestion is only read here; our own list below stays ours
   const sm = auDoc('sum'); if (!sm || !(sm.picks || []).length) return '';
-  return `<div class="card aupicks"><h2>Suggested top ${sm.picks.length}</h2><p class="mut">Written by Auto Scout from the matches it watched${sm.picksAt ? ', ' + esc(when(sm.picksAt)) : ''}. It updates as more matches are watched. It never changes our list below.</p>${sm.picks.map((p, i) => `<div class="aupk" data-flip="s${esc(p.t)}"><details id="d-aup-${esc(p.t)}" ${det('d-aup-' + p.t, false)}><summary><span class="num aun">${i + 1}</span><span class="grow"><b class="num">${esc(p.t)}</b> ${esc(tName(p.t))}<small class="mut">${esc(p.r || '')}</small></span></summary>${auMd((p.why || []).map(w => '- ' + w).join('\n'))}<div class="foot"><button type="button" data-act="team" data-t="${esc(p.t)}">Open team</button></div></details>${mine.includes(p.t) ? '<span class="mut auon">On our list</span>' : `<button type="button" data-act="addpick" data-t="${esc(p.t)}">Add</button>`}</div>`).join('')}</div>`;
+  return `<div class="card aupicks"><h2>Suggested top ${sm.picks.length}</h2><p class="mut">Written by Auto Scout from the matches it watched${sm.picksAt ? ', ' + esc(when(sm.picksAt)) : ''}. It updates as more matches are watched. It never changes our own list.</p>${sm.picks.map((p, i) => `<div class="aupk" data-flip="s${esc(p.t)}"><details id="d-aup-${esc(p.t)}" ${det('d-aup-' + p.t, false)}><summary><span class="num aun">${i + 1}</span><span class="grow"><b class="num">${esc(p.t)}</b> ${esc(tName(p.t))}<small class="mut">${esc(p.r || '')}</small></span></summary>${auMd((p.why || []).map(w => '- ' + w).join('\n'))}<div class="foot"><button type="button" data-act="team" data-t="${esc(p.t)}">Open team</button></div></details>${mine.includes(p.t) ? '<span class="mut auon">On our list</span>' : `<button type="button" data-act="addpick" data-t="${esc(p.t)}">Add</button>`}</div>`).join('')}</div>`;
 }
 const auVids = new Map(); // clips already fetched (the newest 12), as blob addresses
 async function auVideo(box, n) { // a robot clip: a small video file, fetched with our team code and played from the phone
@@ -1699,8 +1738,8 @@ function tsPaint() {
   let box = $('#tsplay');
   if (!box) {
     mb.innerHTML = `<div class="sheethead"><div class="grow"><h2>Team streams</h2><div class="mut">Every stream of a team playing this season</div></div><button data-act="close">Close</button></div>
-    <div class="card tsfind"><div class="row"><input id="tsin" value="${esc(TS.team)}" placeholder="Team number e.g. 52111A" aria-label="Team number" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search"><button class="p" data-act="tsfind">Find</button></div></div>
-    <div class="wplay" id="tsplay" hidden></div><div id="tsrest"></div>`;
+    <div class="shr"><div class="card tsfind"><div class="row"><input id="tsin" value="${esc(TS.team)}" placeholder="Team number e.g. 52111A" aria-label="Team number" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search"><button class="p" data-act="tsfind">Find</button></div></div></div>
+    <div class="shl"><div class="wplay" id="tsplay" hidden></div></div><div class="shr"><div id="tsrest"></div></div>`;
     box = $('#tsplay');
   }
   if ((TS.v || TS.src) && !box.querySelector('iframe')) { box.hidden = false; vpMount(box, { v: TS.v, at: TS.at, src: TS.src, title: 'Team livestream' }) }
@@ -1767,13 +1806,13 @@ const vWatch = () => `<div class="card"><h2>Spectator mode</h2><p class="mut met
 function vMore() {
   const e = evObj(), sku = skuOf(e);
   if (spec) return vWatch() + timeCard() + tsCard();
-  return `<div class="card"><h2>Event notes</h2>${noteBox('event', '', '', 'Anything about this event…')}</div>
+  return lapWrap('two', `<div class="card"><h2>Event notes</h2>${noteBox('event', '', '', 'Anything about this event…')}</div>
   <details class="card" id="d-more" ${det('d-more', false)}><summary><h2>Add another event</h2></summary><h3>Find an event</h3>${ebHTML()}<h3>Or paste an event code or link</h3>${importForm('')}<h3>Or create one by hand</h3>${manualForm()}</details>
   ${streamFold(e, sku)}
   ${tsCard()}
   ${sku ? '' : `<details class="card" id="d-link" ${det('d-link', false)}><summary><h2>Event link</h2></summary><input id="evlink" value="${esc(e.link || '')}" placeholder="Paste the VEX event link here" aria-label="Event link"></details>`}
   ${timeCard()}
-  ${settingsCard()}
+  ${settingsCard()}`) + `
   <p class="mut fine quiet"><button class="link" data-act="about">About Recon</button> · <button class="link" data-act="changes">What’s new</button></p>
   <div class="foot"><button class="d" data-act="delev">Delete this event and all its notes</button></div>`;
 }
@@ -1820,14 +1859,14 @@ function vTeamList() {
 
 // Rankings. Four layouts to try (the Layout row is temporary, so the best one can be kept): "vex" = like the VEX Events app, "compact" = dense text
 // lines, "table" = one row per team with every number, "bars" = the numbers as small bars you can compare at a glance.
-let rkv = ls('rkv') || 'vex';
+let rkv = ls('rkv');
 // people pick a layout once, so it sits behind a small button in the card's corner (remembered on this device)
 const RK_LAYOUTS = [['vex', 'Cards (like VEX Events)'], ['compact', 'Compact'], ['table', 'Table'], ['bars', 'Bars']];
 const IC_LAYOUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>';
 function vRank() {
   const st = stats(), rows = [...st.by.entries()].map(([team, r]) => ({ ...r, team }));
   if (!rows.length) return '<div class="card"><h2>Rankings</h2><p class="mut">No qualification matches have been scored yet. Rankings and OPR show up here once they are.</p></div>';
-  const by = ['rank', 'opr', 'dpr', 'ccwm'].includes(rks) ? rks : 'rank', view = ['vex', 'compact', 'table', 'bars'].includes(rkv) ? rkv : 'vex';
+  const by = ['rank', 'opr', 'dpr', 'ccwm'].includes(rks) ? rks : 'rank', view = ['vex', 'compact', 'table', 'bars'].includes(rkv) ? rkv : lap ? 'table' : 'vex';
   const cmp = { rank: (a, b) => (a.div || 0) - (b.div || 0) || a.rank - b.rank, opr: (a, b) => (b.opr ?? -1e9) - (a.opr ?? -1e9), dpr: (a, b) => (a.dpr ?? 1e9) - (b.dpr ?? 1e9), ccwm: (a, b) => (b.ccwm ?? -1e9) - (a.ccwm ?? -1e9) }[by];
   rows.sort(cmp);
   const rk = r => (st.multiDiv ? 'D' + r.div + '·' : '') + (r.rank ?? '–'), nm = r => esc(tName(r.team));
@@ -2077,7 +2116,7 @@ function vMatches() {
   // Where the event is up to: the match on the field now (or next up) is marked on its card, or by a line where it falls in this list.
   const cm = list.length ? curMatch(all) : null, cmAt = cm ? list.findIndex(m => (m.order || 0) >= (cm.m.order || 0)) : -1;
   const cmLine = cm ? `<div class="nowline ${cm.live ? 'onfield' : ''}" role="note"><span><i aria-hidden="true"></i>${cm.live ? 'On the field now' : 'Up next'}: <b>${esc(cm.m.label)}</b>${cm.m.field ? ' · ' + esc(/^\d+$/.test(cm.m.field) ? 'Field ' + cm.m.field : cm.m.field) : ''}</span></div>` : '';
-  h += list.map((m, i) => {
+  h += (list.length ? lapWrap : (c, x) => x)('mlist', list.map((m, i) => {
     const isNow = cm && cm.m === m, pre = cm && i === cmAt && !isNow ? cmLine : '';
     const s = side(m), o = !spec && open[m.id], ps = mf === 'team' ? (m.red.includes(mfT) ? 'red' : 'blue') : s, ours = mf !== 'all' && !!ps; // Our matches: our alliance is always the left column, and the score reads us–them
     const sides = [['r', 'Red alliance', m.red, 'red'], ['b', 'Blue alliance', m.blue, 'blue']]; if (ours && ps === 'blue') sides.reverse();
@@ -2086,7 +2125,7 @@ function vMatches() {
     ${whenRow(m, rel)}<div class="vs">${sides.map(([c, l, arr, col]) => sideBox(m, c, l, arr, col, !ours && s === col)).join('')}</div>
     ${o ? `<div class="mx ${justOpened === m.id ? 'reveal' : ''}">` + auMatch(m) + (s ? `<h3>Strategy</h3>${noteBox('match', m.id, 'strat', 'Our strategy for this match…')}<h3>Our alliance</h3>${noteBox('match', m.id, 'ally', 'What our partner said / their plan…')}<h3>Opposition</h3>${noteBox('match', m.id, 'opp', 'Weaknesses, tendencies…')}`
         : `<h3>Notes</h3>${noteBox('match', m.id, 'gen', 'What happened in this match…')}`) + `<div class="foot"><button class="d" data-act="clearmatch" data-id="${m.id}">Clear all notes for this match</button><button class="d" data-act="delmatch" data-id="${m.id}">Delete match</button></div></div>` : ''}</div>`
-  }).join('') + (cm && cmAt < 0 ? cmLine : '') || empty(mf === 'all' ? 'No matches yet.' : mf === 'team' ? (mfT ? 'No matches for ' + mfT + ' yet.' : 'Pick a team to see who they play with and against.') : (spec ? 'No matches for ' + US + ' yet.' : 'No matches with us yet.'));
+  }).join('') + (cm && cmAt < 0 ? cmLine : '')) || empty(mf === 'all' ? 'No matches yet.' : mf === 'team' ? (mfT ? 'No matches for ' + mfT + ' yet.' : 'Pick a team to see who they play with and against.') : (spec ? 'No matches for ' + US + ' yet.' : 'No matches with us yet.'));
   if (spec) return h;
   h += `<details class="card" id="d-addmatch" ${det('d-addmatch', !all.length)}><summary><h2>Add a match manually</h2></summary><div class="row"><input id="m_l" placeholder="Label e.g. Q12"><input id="m_o" type="number" inputmode="numeric" placeholder="Match number (for sorting)"></div>
   <h3>Red alliance</h3><div class="row"><input id="m_r1" data-combo="teams" autocomplete="off" placeholder="Team"><input id="m_r2" data-combo="teams" autocomplete="off" placeholder="Team"></div>
@@ -2122,7 +2161,7 @@ function vScout() {
     ${fld('scm', 'What are you scouting?', dd('scm', d.match, [['', 'Overall / pit scouting (not one match)'], ...tms.map(m => [m.id, 'Match ' + m.label + rel(m) + (scored(m) ? ' · played' : '')])]), 'Overall = your general read of the team. Pick a match to record what you saw in that one match.')}
     ${claimBar(scTeam)}
     <p class="mut hint">Ratings go from 1 (weakest) to 5 (best); the words under each row say what that means. Tap the same number again to clear it.</p></div>
-    ${sect('Autonomous', 'What the robot does on its own, before the drivers take over.',
+    ${lapWrap('two sects', `${sect('Autonomous', 'What the robot does on its own, before the drivers take over.',
       fld('f_autoPts', 'Auto points scored', `<input id="f_autoPts" data-f="autoPts" inputmode="decimal" value="${esc(d.autoPts)}" placeholder="e.g. 12">`, 'Roughly how many points their autonomous scores in a match.') +
       fldR('autoCons', 'Auto consistency', d.autoCons, 'Does it work every match?') +
       fld('f_autoNotes', 'What does their auto do?', `<textarea id="f_autoNotes" data-f="autoNotes" placeholder="e.g. Scores 2 preloads then drives to the wall">${esc(d.autoNotes)}</textarea>`))}
@@ -2145,7 +2184,7 @@ function vScout() {
       `<div class="suggest" id="sugg" aria-live="polite">${suggestHTML(d)}</div>` +
       fldR('overall', 'Overall rating', d.overall) +
       fld('f_good', 'Are they a good team?', dd('f_good', d.good, opts(['Yes', 'Decent', 'No'], 'Not sure yet'), { f: 'good' })) +
-      fld('f_comments', 'Other comments & weaknesses', `<textarea id="f_comments" data-f="comments" placeholder="Anything else we should know…">${esc(d.comments)}</textarea>`))}
+      fld('f_comments', 'Other comments & weaknesses', `<textarea id="f_comments" data-f="comments" placeholder="Anything else we should know…">${esc(d.comments)}</textarea>`))}`)}
     <div class="card"><div class="foot"><span class="mut grow">✔ Autosaves as you go${online ? '' : ' (kept on this phone until you’re back online)'}.</span><button class="d" data-act="resetdraft">Reset</button><button class="p" data-act="donescout">Done</button></div></div>`;
   }
   const rel = n => { const a = [], o = []; ms.forEach(x => { const s = side(x, n); if (n === US || !s) return; (s === 'ally' ? a : o).push(x.label.replace(/^Mock /, '')) }); return { a, o } };
@@ -2415,28 +2454,30 @@ function vTeam(num) {
   const avg = f => { const v = sc.map(s => parseFloat(s[f])).filter(x => x > 0); return v.length ? (v.reduce((a, b) => a + b, 0) / v.length).toFixed(1) : '-' };
   const avgBody = `<p class="mut">From ${sc.length} ${sc.length === 1 ? 'entry' : 'entries'}. Ratings are out of 5.</p>${sc.length ? tiles([[avg('autoPts'), 'Auto points'], [avg('driver'), 'Driver skill'], [avg('speed'), 'Speed'], [avg('scoring'), 'Scoring'], [avg('scoreSpeed'), 'Scoring speed'], [(c => c === '-' ? c : c + ' s')(avg('cycleTime')), 'Cycle time'], [avg('durability'), 'Durability'], [avg('overall'), 'Overall'], [(v => v.length ? (v.reduce((a, b) => a + b, 0) / v.length).toFixed(1) : '-')(sc.map(x => suggest(x)).filter(Boolean).map(g => g.avg)), 'Suggested overall', 'average of the ratings']]) : ''}`;
   const entriesBody = `${sc.map(s => sum(s)).join('') || '<span class="mut">None yet</span>'}${qn.length ? `<h3>Older quick notes</h3>${qn.map(noteRow).join('')}` : ''}<div class="foot">${sc.length ? `<button class="d" data-act="clearscout" data-t="${num}">Clear all scouting entries</button>` : ''}${qn.length ? `<button class="d" data-act="clearnotes" data-t="${num}">Clear older quick notes</button>` : ''}</div>`;
-  return head(`<span class="num">${esc(num)}</span> ${esc(t.name)}`, teamSub(t)) + `<button class="p wide" data-act="scoutfrom" data-t="${esc(num)}">Scout this team</button>
+  const au = auTeam(num), tail = `${matchesCard}
+  ${seasonCard(num)}
+  ${fold('d-treq', 'Alliance requests', rq.map(n => `<div class="note">${esc(n.text)}</div>`).join('') || '<span class="mut">None</span>', false, rq.length ? String(rq.length) : '')}
+  ${t.id ? `<div class="foot"><button class="d" data-act="delteam" data-id="${t.id}">Remove team from this event</button></div>` : ''}`; // on a laptop the Auto Scout notes get their own side, next to everything else
+  return head(`<span class="num">${esc(num)}</span> ${esc(t.name)}`, teamSub(t)) + lapWrap('two tsheet', lapWrap('col', `<button class="p wide" data-act="scoutfrom" data-t="${esc(num)}">Scout this team</button>
   <div class="row tjob"><button data-act="assign" data-t="${esc(num)}">Assign to a scout</button><button data-act="asap" data-t="${esc(num)}">Scout ASAP</button></div>
   ${(js => js.length ? `<p class="mut tjobs">${js.map(a => `${a.asap ? '<span class="mtag asap">ASAP</span> ' : ''}${a.to ? (a.to === name ? 'You’re' : esc(a.to) + ' is') + ' down to scout them' : 'Any of us can scout them'}, asked by ${jobFrom(a)}`).join('<br>')}</p>` : '')(jobs().filter(a => a.ref === num))}
   ${photosStrip(num)}
   ${eventCard(num)}
   ${fold('d-tavg', 'Scouting', avgBody + `<details class="sub" id="d-tentries" ${det('d-tentries', false)}><summary>Scouting entries${sc.length || qn.length ? ' (' + (sc.length + qn.length) + ')' : ''}</summary>${entriesBody}</details>`, true, sc.length ? sc.length + (sc.length === 1 ? ' entry' : ' entries') : '')}
-  ${auTeam(num)}
+  ${lap && au ? tail : ''}`) + lapWrap('col', `${au}
   ${fold('d-tclips', auClipsOf(num).length ? 'Clips we saved' : 'Clips', clipsBody(num), false, notes('clip', num).length ? String(notes('clip', num).length) : '')}
-  ${matchesCard}
-  ${seasonCard(num)}
-  ${fold('d-treq', 'Alliance requests', rq.map(n => `<div class="note">${esc(n.text)}</div>`).join('') || '<span class="mut">None</span>', false, rq.length ? String(rq.length) : '')}
-  ${t.id ? `<div class="foot"><button class="d" data-act="delteam" data-id="${t.id}">Remove team from this event</button></div>` : ''}`;
+  ${lap && au ? '' : tail}`));
 }
 
 function vPick() {
   const e = evObj(); if (!e) return empty('Pick an event first.');
   const p = e.picks || [], avail = teams().filter(t => t.number !== US && !p.includes(t.number));
-  return auPicks(p) + `<div class="card"><h2>Our picklist</h2><p class="mut">Hold the ≡ handle and drag to reorder, or use the arrows. #1 is who we want most.</p><div id="pklist">${p.map((n, i) => `<div class="pk" data-i="${i}" data-flip="${esc(n)}"><span class="grip" title="Drag to reorder">≡</span><span class="num" style="width:34px;color:var(--accent-text)">${i + 1}</span><div style="flex:1;cursor:pointer" data-act="team" data-t="${n}"><span class="num">${n}</span>${esc(tName(n))}<div class="mut">${(r => r ? 'Rank ' + (r.rank ?? '–') + ' · OPR ' + f1(r.opr) + ' · ' : '')(stats().by.get(n))}${notes('req', n).length ? 'Asked to ally · ' : ''}${notes('scout', n).length} scouting entries</div></div><span class="arrows"><button data-act="pup" data-i="${i}" aria-label="Move up" ${i ? '' : 'disabled'}>▲</button><button data-act="pdn" data-i="${i}" aria-label="Move down" ${i < p.length - 1 ? '' : 'disabled'}>▼</button></span><button class="d x" data-act="prm" data-i="${i}" aria-label="Remove ${esc(n)}">×</button></div>`).join('') || empty('Nothing yet. Tap a team below to add it.')}</div></div>
-  <div class="card"><h2>Alliance requests</h2><p class="mut">Teams that asked to ally with us, and what they say they’re good at.</p>
+  const list = `<div class="card"><h2>Our picklist</h2><p class="mut">Hold the ≡ handle and drag to reorder, or use the arrows. #1 is who we want most.</p><div id="pklist">${p.map((n, i) => `<div class="pk" data-i="${i}" data-flip="${esc(n)}"><span class="grip" title="Drag to reorder">≡</span><span class="num" style="width:34px;color:var(--accent-text)">${i + 1}</span><div style="flex:1;cursor:pointer" data-act="team" data-t="${n}"><span class="num">${n}</span>${esc(tName(n))}<div class="mut">${(r => r ? 'Rank ' + (r.rank ?? '–') + ' · OPR ' + f1(r.opr) + ' · ' : '')(stats().by.get(n))}${notes('req', n).length ? 'Asked to ally · ' : ''}${notes('scout', n).length} scouting entries</div></div><span class="arrows"><button data-act="pup" data-i="${i}" aria-label="Move up" ${i ? '' : 'disabled'}>▲</button><button data-act="pdn" data-i="${i}" aria-label="Move down" ${i < p.length - 1 ? '' : 'disabled'}>▼</button></span><button class="d x" data-act="prm" data-i="${i}" aria-label="Remove ${esc(n)}">×</button></div>`).join('') || empty('Nothing yet. Tap a team below to add it.')}</div></div>
+  `, rest = `<div class="card"><h2>Alliance requests</h2><p class="mut">Teams that asked to ally with us, and what they say they’re good at.</p>
     <div class="row"><input id="rq_t" data-combo="teams" autocomplete="off" placeholder="Team #" class="narrow"><input id="rq_x" placeholder="Their strengths"><button data-act="addreq">Add</button></div>
     ${notes('req').map(n => `<div class="note ${fresh(n)}"><div class="ntext"><b>${esc(n.ref)}</b> ${esc(tName(n.ref))} — ${esc(n.text)}</div><small>${esc(n.by || '')}${p.includes(n.ref) ? '<span>· On the picklist</span>' : `<button class="link" data-act="addpick" data-t="${esc(n.ref)}">Add to picklist</button>`}<button class="d" data-act="delnote" data-id="${n.id}">Delete</button></small></div>`).join('')}</div>
-  <div class="card"><h2>Still to pick</h2><p class="mut">Tap a team to add it to the list.</p>${avail.map(t => `<button class="chip pkc" data-act="addpick" data-t="${t.number}">${t.number}${t.name ? `<small>${esc(t.name)}</small>` : ''}</button>`).join('') || '<span class="mut">Every team is on the list.</span>'}</div>${tlist()}`;
+  <div class="card"><h2>Still to pick</h2><p class="mut">Tap a team to add it to the list.</p>${avail.map(t => `<button class="chip pkc" data-act="addpick" data-t="${t.number}">${t.number}${t.name ? `<small>${esc(t.name)}</small>` : ''}</button>`).join('') || '<span class="mut">Every team is on the list.</span>'}</div>`, sug = auPicks(p);
+  return lapWrap('two', lapWrap('col', sug || list) + lapWrap('col', (sug ? list : '') + rest)) + tlist();
 }
 const setPicks = p => upd('events', ev, { picks: p });
 
@@ -2753,7 +2794,8 @@ document.addEventListener('click', e => {
   else if (a === 'tview') { tv = b.dataset.v; ls('tv', tv); navAnim = 'seg'; render() }
   else if (a === 'bkopen') { mfPrev = mf === 'bracket' ? 'ours' : mf; mf = 'bracket'; ls('mf', mf); navAnim = 'fwd'; render() }
   else if (a === 'bkback') { mf = mfPrev || 'ours'; ls('mf', mf); navAnim = 'back'; render(); openNow() }
-  else if (a === 'rklayout') { if (menuFor === b) { closeMenu(); return } showMenu(b, RK_LAYOUTS.map(([v, l]) => ({ v, html: esc(l), sel: v === rkv })), v => { if (v === rkv) return; rkv = v; ls('rkv', rkv); render() }, false) }
+  else if (a === 'rklayout') { if (menuFor === b) { closeMenu(); return } showMenu(b, RK_LAYOUTS.map(([v, l]) => ({ v, html: esc(l), sel: v === (rkv || (lap ? 'table' : 'vex')) })), v => { if (v === rkv) return; rkv = v; ls('rkv', rkv); render() }, false) }
+  else if (a === 'layout') { ls('layout', b.dataset.v); applyLayout(); render() }
   else if (a === 'rksort') { rks = b.dataset.v; ls('rks', rks); render() }
   else if (a === 'skview') { if (menuFor === b) { closeMenu(); return } showMenu(b, [['sort:c', 'Sort: Combined'], ['sort:d', 'Sort: Driver'], ['sort:p', 'Sort: Auton']].map(([v, l]) => ({ v, html: l, sel: v === 'sort:' + sko })), v => { const [k, x] = v.split(':'); if (k === 'scope') { sks = x; ls('sks', sks) } else { sko = x; ls('sko', sko) } render() }, false) }
   else if (a === 'sksope') { sks = b.dataset.v; ls('sks', sks); render() }
